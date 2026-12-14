@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Discord Bot Studio</string>
+    <string name="studio_tagline">Build, run, and ship real Discord bots</string>
+    <string name="auth_subtitle">Local workspace with Keystore token vault. No Google account required.</string>
+    <string name="runtime_notification_channel_name">Live Bot Runtime</string>
+    <string name="runtime_notification_channel_desc">Keeps your Discord bot connected to Discord Gateway v10 in real time</string>
+    <string name="export_share_title">Export Node.js Discord Bot Package</string>
+</resources>

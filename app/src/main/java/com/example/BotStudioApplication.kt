@@ -1,0 +1,51 @@
+package com.example
+
+import android.app.Application
+import android.content.Context
+import com.example.data.local.BotStudioDatabase
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.BotStudioRepository
+import com.example.discord.DiscordRestClient
+import com.example.runtime.BotRuntimeEngine
+import com.example.runtime.CommandAndAutomationProcessor
+import com.example.runtime.NodeJsProjectExporter
+import com.example.security.EncryptedTokenVault
+import com.example.security.SessionPreferences
+
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+    val database: BotStudioDatabase = BotStudioDatabase.getInstance(appContext)
+    val tokenVault: EncryptedTokenVault = EncryptedTokenVault()
+    val sessionPreferences: SessionPreferences = SessionPreferences(appContext)
+    val authRepository: AuthRepository = AuthRepository(
+        userDao = database.userDao(),
+        analyticsDao = database.analyticsDao(),
+        sessionPreferences = sessionPreferences
+    )
+    val studioRepository: BotStudioRepository = BotStudioRepository(
+        db = database,
+        vault = tokenVault
+    )
+    val discordRestClient: DiscordRestClient = DiscordRestClient()
+    val processor: CommandAndAutomationProcessor = CommandAndAutomationProcessor(
+        repository = studioRepository,
+        restClient = discordRestClient
+    )
+    val runtimeEngine: BotRuntimeEngine = BotRuntimeEngine(
+        appContext = appContext,
+        repository = studioRepository,
+        restClient = discordRestClient,
+        processor = processor
+    )
+    val nodeExporter: NodeJsProjectExporter = NodeJsProjectExporter(appContext)
+}
+
+class BotStudioApplication : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}

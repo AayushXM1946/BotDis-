@@ -1,0 +1,463 @@
+package com.example.runtime
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.example.data.local.AnalyticsEventEntity
+import com.example.data.local.BotProjectEntity
+import com.example.data.model.AutomationTriggerType
+import com.example.data.repository.BotStudioRepository
+import com.example.discord.DiscordApiResult
+import com.example.discord.DiscordRestClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+enum class RuntimeConnectionStatus(val label: String) {
+    OFFLINE("Offline"),
+    CONNECTING("Connecting"),
+    ONLINE("Connected"),
+    RECONNECTING("Reconnecting"),
+    ERROR("Connection Error")
+}
+
+data class BotRuntimeSnapshot(
+    val botId: Long,
+    val status: RuntimeConnectionStatus = RuntimeConnectionStatus.OFFLINE,
+    val connectedAsTag: String? = null,
+    val latencyMs: Long = 0L,
+    val startedAtMs: Long? = null,
+    val liveGuildCount: Int = 0,
+    val lastError: String? = null,
+    val privilegedIntentsActive: Boolean = false
+)
+
+/**
+ * Live Discord Gateway v10 WebSocket runtime manager.
+ * Connects using the real Keystore-decrypted bot token—never pretends a bot is online when disconnected.
+ */
+class BotRuntimeEngine(
+    private val appContext: Context,
+    private val repository: BotStudioRepository,
+    private val restClient: DiscordRestClient,
+    private val processor: CommandAndAutomationProcessor
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _runtimeStates = MutableStateFlow<Map<Long, BotRuntimeSnapshot>>(emptyMap())
+    val runtimeStates: StateFlow<Map<Long, BotRuntimeSnapshot>> = _runtimeStates.asStateFlow()
+
+    private val activeSockets = ConcurrentHashMap<Long, ActiveSession>()
+
+    private data class ActiveSession(
+        val botId: Long,
+        var webSocket: WebSocket? = null,
+        var heartbeatJob: Job? = null,
+        var schedulerJob: Job? = null,
+        var sequenceNumber: Int? = null,
+        var lastHeartbeatSentMs: Long = 0L,
+        var startedAtMs: Long = System.currentTimeMillis(),
+        var intentionallyStopped: Boolean = false,
+        var usePrivilegedIntents: Boolean = true
+    )
+
+    fun startBot(botId: Long) {
+        scope.launch {
+            val bot = repository.getBot(botId)
+            if (bot == null) {
+                updateSnapshot(botId) {
+                    it.copy(status = RuntimeConnectionStatus.ERROR, lastError = "Bot project not found.")
+                }
+                return@launch
+            }
+            val token = repository.decryptBotToken(botId)
+            if (token.isNullOrBlank()) {
+                val msg = "No encrypted Discord bot token saved. Complete Step 3 (Connect Discord App) first."
+                updateSnapshot(botId) {
+                    it.copy(status = RuntimeConnectionStatus.ERROR, lastError = msg)
+                }
+                repository.logActivity(botId, "ERROR", "RUNTIME", msg)
+                return@launch
+            }
+
+            stopInternal(botId, logStop = false)
+            updateSnapshot(botId) {
+                BotRuntimeSnapshot(
+                    botId = botId,
+                    status = RuntimeConnectionStatus.CONNECTING,
+                    lastError = null
+                )
+            }
+            repository.logActivity(botId, "GATEWAY", "RUNTIME", "Starting live Discord Gateway v10 connection for '${bot.name}'...")
+
+            // Ensure Foreground Service stays alive while bots run
+            startForegroundServiceSafe()
+
+            val gatewayRes = restClient.fetchGatewayUrl(token)
+            if (gatewayRes is DiscordApiResult.Failure) {
+                val errMsg = "Discord Gateway rejected authentication: ${gatewayRes.message}"
+                updateSnapshot(botId) {
+                    it.copy(status = RuntimeConnectionStatus.ERROR, lastError = errMsg)
+                }
+                repository.logActivity(botId, "ERROR", "RUNTIME", errMsg)
+                repository.recordAnalytics(AnalyticsEventEntity(botId = botId, eventType = "ERROR", commandName = "gateway_auth", success = false))
+                stopForegroundServiceIfIdle()
+                return@launch
+            }
+
+            val gatewayUrl = (gatewayRes as DiscordApiResult.Success).data
+            val session = ActiveSession(botId = botId, usePrivilegedIntents = true)
+            activeSockets[botId] = session
+            openWebSocket(bot, token, gatewayUrl, session)
+        }
+    }
+
+    fun stopBot(botId: Long) {
+        scope.launch {
+            stopInternal(botId, logStop = true)
+            stopForegroundServiceIfIdle()
+        }
+    }
+
+    fun restartBot(botId: Long) {
+        scope.launch {
+            repository.logActivity(botId, "GATEWAY", "RUNTIME", "Restarting live bot runtime...")
+            stopInternal(botId, logStop = false)
+            delay(400L)
+            startBot(botId)
+        }
+    }
+
+    fun stopAllBots() {
+        scope.launch {
+            activeSockets.keys.toList().forEach { stopInternal(it, logStop = true) }
+            stopForegroundServiceIfIdle()
+        }
+    }
+
+    private suspend fun stopInternal(botId: Long, logStop: Boolean) {
+        val existing = activeSockets.remove(botId)
+        if (existing != null) {
+            existing.intentionallyStopped = true
+            existing.heartbeatJob?.cancel()
+            existing.schedulerJob?.cancel()
+            existing.webSocket?.close(1000, "Stopped by user")
+        }
+        updateSnapshot(botId) {
+            it.copy(
+                status = RuntimeConnectionStatus.OFFLINE,
+                startedAtMs = null,
+                latencyMs = 0L
+            )
+        }
+        if (logStop) {
+            repository.logActivity(botId, "GATEWAY", "RUNTIME", "Bot runtime stopped cleanly.")
+        }
+    }
+
+    private fun openWebSocket(
+        bot: BotProjectEntity,
+        rawToken: String,
+        gatewayUrl: String,
+        session: ActiveSession
+    ) {
+        val request = Request.Builder().url(gatewayUrl).build()
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                scope.launch {
+                    repository.logActivity(bot.id, "GATEWAY", "RUNTIME", "WebSocket handshake opened with Discord Gateway v10.")
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                scope.launch {
+                    handleGatewayFrame(bot, rawToken, webSocket, session, text)
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                scope.launch {
+                    handleSocketClosed(bot, rawToken, gatewayUrl, session, code, reason)
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                scope.launch {
+                    if (session.intentionallyStopped) return@launch
+                    val msg = t.message ?: "Gateway WebSocket connection lost."
+                    repository.logActivity(bot.id, "ERROR", "RUNTIME", "Gateway error: $msg")
+                    repository.recordAnalytics(AnalyticsEventEntity(botId = bot.id, eventType = "ERROR", commandName = "gateway_socket", success = false))
+                    updateSnapshot(bot.id) {
+                        it.copy(status = RuntimeConnectionStatus.ERROR, lastError = msg, startedAtMs = null)
+                    }
+                    activeSockets.remove(bot.id)
+                    stopForegroundServiceIfIdle()
+                }
+            }
+        }
+        session.webSocket = restClient.okHttpClient.newWebSocket(request, listener)
+    }
+
+    private suspend fun handleGatewayFrame(
+        bot: BotProjectEntity,
+        rawToken: String,
+        ws: WebSocket,
+        session: ActiveSession,
+        rawJson: String
+    ) {
+        val frame = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        val op = frame.optInt("op", -1)
+        if (!frame.isNull("s")) {
+            session.sequenceNumber = frame.optInt("s")
+        }
+
+        when (op) {
+            10 -> { // HELLO
+                val d = frame.optJSONObject("d") ?: return
+                val intervalMs = d.optLong("heartbeat_interval", 41250L).coerceAtLeast(5000L)
+                startHeartbeatLoop(ws, session, intervalMs)
+                sendIdentify(bot, rawToken, ws, session.usePrivilegedIntents)
+            }
+            11 -> { // HEARTBEAT ACK
+                if (session.lastHeartbeatSentMs > 0L) {
+                    val ping = (System.currentTimeMillis() - session.lastHeartbeatSentMs).coerceAtLeast(1L)
+                    updateSnapshot(bot.id) { it.copy(latencyMs = ping) }
+                }
+            }
+            1 -> { // Immediate Heartbeat request
+                sendHeartbeat(ws, session)
+            }
+            7 -> { // RECONNECT
+                repository.logActivity(bot.id, "GATEWAY", "RUNTIME", "Discord requested Gateway reconnect.")
+                ws.close(4000, "Reconnect requested")
+            }
+            9 -> { // INVALID SESSION
+                repository.logActivity(bot.id, "WARN", "RUNTIME", "Gateway session invalidated; re-identifying...")
+                delay(2000L)
+                sendIdentify(bot, rawToken, ws, session.usePrivilegedIntents)
+            }
+            0 -> { // DISPATCH
+                val eventName = frame.optString("t", "")
+                val d = frame.optJSONObject("d") ?: return
+                handleDispatchEvent(bot, rawToken, session, eventName, d)
+            }
+        }
+    }
+
+    private suspend fun handleDispatchEvent(
+        bot: BotProjectEntity,
+        rawToken: String,
+        session: ActiveSession,
+        eventName: String,
+        d: JSONObject
+    ) {
+        val latestBot = repository.getBot(bot.id) ?: bot
+        val currentPing = _runtimeStates.value[bot.id]?.latencyMs ?: 0L
+
+        when (eventName) {
+            "READY" -> {
+                val user = d.optJSONObject("user")
+                val tag = user?.optString("username", latestBot.name) ?: latestBot.name
+                val guildsCount = d.optJSONArray("guilds")?.length() ?: 0
+                session.startedAtMs = System.currentTimeMillis()
+                updateSnapshot(bot.id) {
+                    it.copy(
+                        status = RuntimeConnectionStatus.ONLINE,
+                        connectedAsTag = tag,
+                        startedAtMs = session.startedAtMs,
+                        liveGuildCount = guildsCount,
+                        lastError = null,
+                        privilegedIntentsActive = session.usePrivilegedIntents
+                    )
+                }
+                repository.logActivity(
+                    bot.id,
+                    "GATEWAY",
+                    "RUNTIME",
+                    "READY! Connected to Discord as @$tag ($guildsCount servers, intents=${if (session.usePrivilegedIntents) "Full" else "Standard"})."
+                )
+                startScheduledAutomationLoop(latestBot, rawToken, session)
+            }
+            "INTERACTION_CREATE" -> {
+                processor.handleInteractionCreate(latestBot, rawToken, d, currentPing, session.startedAtMs)
+            }
+            "MESSAGE_CREATE" -> {
+                processor.handleMessageCreate(latestBot, rawToken, d, currentPing, session.startedAtMs)
+            }
+            "MESSAGE_DELETE" -> {
+                processor.handleGatewayAutomationEvent(latestBot, rawToken, AutomationTriggerType.MESSAGE_DELETED, d)
+            }
+            "GUILD_MEMBER_ADD" -> {
+                processor.handleMemberJoin(latestBot, rawToken, d)
+            }
+            "GUILD_MEMBER_REMOVE" -> {
+                processor.handleMemberLeave(latestBot, rawToken, d)
+            }
+            "GUILD_MEMBER_UPDATE" -> {
+                processor.handleGatewayAutomationEvent(latestBot, rawToken, AutomationTriggerType.ROLE_ASSIGNED, d)
+                if (d.has("nick")) {
+                    processor.handleGatewayAutomationEvent(latestBot, rawToken, AutomationTriggerType.NICKNAME_CHANGED, d)
+                }
+            }
+            "MESSAGE_REACTION_ADD" -> {
+                processor.handleGatewayAutomationEvent(latestBot, rawToken, AutomationTriggerType.REACTION_ADDED, d)
+            }
+        }
+    }
+
+    private suspend fun handleSocketClosed(
+        bot: BotProjectEntity,
+        rawToken: String,
+        gatewayUrl: String,
+        session: ActiveSession,
+        code: Int,
+        reason: String
+    ) {
+        session.heartbeatJob?.cancel()
+        session.schedulerJob?.cancel()
+        if (session.intentionallyStopped) return
+
+        // Close code 4014 = Disallowed Privileged Intents. Gracefully fall back to standard intents so slash commands still run!
+        if (code == 4014 && session.usePrivilegedIntents) {
+            session.usePrivilegedIntents = false
+            repository.logActivity(
+                bot.id,
+                "WARN",
+                "RUNTIME",
+                "Discord Gateway returned 4014 (Privileged Intents not enabled in Developer Portal). Reconnecting with Standard Intents (Slash commands active; enable Message Content & Server Members intents in Discord Portal for prefix/welcome events)."
+            )
+            updateSnapshot(bot.id) {
+                it.copy(
+                    status = RuntimeConnectionStatus.RECONNECTING,
+                    lastError = "Reconnecting with standard intents (enable Message Content & Server Members intents in Discord Portal for full events)."
+                )
+            }
+            delay(1500L)
+            openWebSocket(bot, rawToken, gatewayUrl, session)
+            return
+        }
+
+        val errMsg = when (code) {
+            4004 -> "Authentication failed (4004): Bot token was rejected by Discord."
+            4014 -> "Disallowed Intents (4014): Enable required Gateway Intents in Discord Developer Portal."
+            else -> "Disconnected from Discord Gateway (code $code${if (reason.isNotBlank()) ": $reason" else ""})."
+        }
+        activeSockets.remove(bot.id)
+        updateSnapshot(bot.id) {
+            it.copy(
+                status = if (code == 1000) RuntimeConnectionStatus.OFFLINE else RuntimeConnectionStatus.ERROR,
+                lastError = if (code == 1000) null else errMsg,
+                startedAtMs = null
+            )
+        }
+        repository.logActivity(bot.id, if (code == 1000) "GATEWAY" else "ERROR", "RUNTIME", errMsg)
+        stopForegroundServiceIfIdle()
+    }
+
+    private fun startHeartbeatLoop(ws: WebSocket, session: ActiveSession, intervalMs: Long) {
+        session.heartbeatJob?.cancel()
+        session.heartbeatJob = scope.launch {
+            delay((intervalMs * 0.25).toLong().coerceAtLeast(1000L))
+            while (isActive && !session.intentionallyStopped) {
+                sendHeartbeat(ws, session)
+                delay(intervalMs)
+            }
+        }
+    }
+
+    private fun startScheduledAutomationLoop(bot: BotProjectEntity, rawToken: String, session: ActiveSession) {
+        session.schedulerJob?.cancel()
+        session.schedulerJob = scope.launch {
+            while (isActive && !session.intentionallyStopped) {
+                delay(60_000L)
+                val latestBot = repository.getBot(bot.id) ?: continue
+                processor.triggerScheduledAutomations(latestBot, rawToken)
+            }
+        }
+    }
+
+    private fun sendHeartbeat(ws: WebSocket, session: ActiveSession) {
+        session.lastHeartbeatSentMs = System.currentTimeMillis()
+        val payload = JSONObject().apply {
+            put("op", 1)
+            put("d", session.sequenceNumber ?: JSONObject.NULL)
+        }
+        ws.send(payload.toString())
+    }
+
+    private fun sendIdentify(bot: BotProjectEntity, rawToken: String, ws: WebSocket, usePrivileged: Boolean) {
+        // Standard intents: GUILDS (1) | GUILD_MESSAGES (512) | GUILD_MESSAGE_REACTIONS (1024) | GUILD_MODERATION (4)
+        // Privileged intents: GUILD_MEMBERS (2) | MESSAGE_CONTENT (32768)
+        val standardIntents = (1 shl 0) or (1 shl 2) or (1 shl 9) or (1 shl 10)
+        val intents = if (usePrivileged) standardIntents or (1 shl 1) or (1 shl 15) else standardIntents
+
+        val activityObj = JSONObject().apply {
+            put("name", bot.activityText.ifBlank { "Discord Bot Studio" }.take(128))
+            put("type", bot.activityType)
+        }
+        val presenceObj = JSONObject().apply {
+            put("since", JSONObject.NULL)
+            put("activities", JSONArray().put(activityObj))
+            put("status", bot.presenceStatus)
+            put("afk", false)
+        }
+        val identify = JSONObject().apply {
+            put("op", 2)
+            put("d", JSONObject().apply {
+                put("token", rawToken.trim())
+                put("intents", intents)
+                put("properties", JSONObject().apply {
+                    put("os", "android")
+                    put("browser", "DiscordBotStudio")
+                    put("device", "DiscordBotStudio")
+                })
+                put("presence", presenceObj)
+            })
+        }
+        ws.send(identify.toString())
+    }
+
+    private fun updateSnapshot(botId: Long, transform: (BotRuntimeSnapshot) -> BotRuntimeSnapshot) {
+        _runtimeStates.update { current ->
+            val prev = current[botId] ?: BotRuntimeSnapshot(botId = botId)
+            current + (botId to transform(prev))
+        }
+    }
+
+    private fun startForegroundServiceSafe() {
+        runCatching {
+            val intent = Intent(appContext, DiscordBotForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appContext.startForegroundService(intent)
+            } else {
+                appContext.startService(intent)
+            }
+        }
+    }
+
+    private fun stopForegroundServiceIfIdle() {
+        if (activeSockets.isEmpty()) {
+            runCatching {
+                appContext.stopService(Intent(appContext, DiscordBotForegroundService::class.java))
+            }
+        }
+    }
+}
