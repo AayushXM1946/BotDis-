@@ -67,9 +67,10 @@ fun WelcomeModerationScreen(
     onSaveModeration: (ModerationConfigEntity) -> Unit,
     onExecuteManualAction: (guildId: String, targetUserId: String, action: String, reason: String, timeoutMinutes: Int) -> Unit,
     onAddWarning: (guildId: String, targetUserId: String, username: String, reason: String) -> Unit,
-    onRemoveWarning: (Long) -> Unit
+    onRemoveWarning: (Long) -> Unit,
+    initialMode: Int = 0 // 0 = Welcome, 1 = Auto Moderation, 2 = Moderation Desk
 ) {
-    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Welcome, 1 = Moderation
+    var activeTab by rememberSaveable(initialMode) { mutableIntStateOf(initialMode.coerceIn(0, 2)) }
     val channels = remember(servers) { servers.flatMap { StudioJson.decodeChannels(it.channelsJson) } }
     val roles = remember(servers) { servers.flatMap { StudioJson.decodeRoles(it.rolesJson) } }
 
@@ -113,19 +114,22 @@ fun WelcomeModerationScreen(
                 SegmentedButton(
                     selected = activeTab == 0,
                     onClick = { activeTab = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2)
+                    shape = SegmentedButtonDefaults.itemShape(0, 3)
                 ) {
-                    Icon(Icons.Rounded.WavingHand, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text("Welcome")
                 }
                 SegmentedButton(
                     selected = activeTab == 1,
                     onClick = { activeTab = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2)
+                    shape = SegmentedButtonDefaults.itemShape(1, 3)
                 ) {
-                    Icon(Icons.Rounded.Gavel, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Auto-Mod")
+                }
+                SegmentedButton(
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    shape = SegmentedButtonDefaults.itemShape(2, 3)
+                ) {
                     Text("Moderation")
                 }
             }
@@ -262,7 +266,7 @@ fun WelcomeModerationScreen(
                     }
                 }
             }
-        } else {
+        } else if (activeTab == 1) {
             item {
                 StudioCard {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -361,6 +365,7 @@ fun WelcomeModerationScreen(
                 }
             }
 
+        } else {
             // Live Destructive Moderation Console (with confirmation dialog)
             item {
                 StudioCard {

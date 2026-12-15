@@ -133,6 +133,7 @@ data class BotCommandEntity(
     val embedTitle: String = "",
     val embedColorHex: String = "#5865F2",
     val componentsJson: String = "{}",
+    val pipelineJson: String = "{}",
     val isBuiltIn: Boolean = false,
     val enabled: Boolean = true,
     val updatedAt: Long = System.currentTimeMillis()

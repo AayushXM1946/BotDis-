@@ -107,8 +107,8 @@ class BotStudioRepository(
                 wizardStepCompleted = 1
             )
         )
-        // Seed all 12 built-in executable commands (enabled by default for utility, opt-in ready for moderation)
-        val builtInEntities = BuiltInCommandsCatalog.all.map { blueprint ->
+        // Seed all 40 built-in executable commands (12 core + 17 music + 11 ProBot/nQN utility & engagement)
+        val builtInEntities = com.example.data.model.AdvancedBuiltInCommandsCatalog.all.map { blueprint ->
             BotCommandEntity(
                 botId = botId,
                 name = blueprint.name,

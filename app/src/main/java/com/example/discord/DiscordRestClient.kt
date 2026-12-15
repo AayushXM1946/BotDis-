@@ -372,6 +372,92 @@ class DiscordRestClient(
         }
     }
 
+    suspend fun createPrivateTicketChannel(
+        rawToken: String,
+        guildId: String,
+        channelName: String,
+        categoryId: String,
+        openerUserId: String,
+        supportRoleIds: List<String>
+    ): DiscordApiResult<String> {
+        val overwrites = JSONArray().apply {
+            // Deny @everyone VIEW_CHANNEL (1024)
+            put(JSONObject().put("id", guildId).put("type", 0).put("deny", "1024"))
+            // Allow opener VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
+            if (openerUserId.isNotBlank()) {
+                put(JSONObject().put("id", openerUserId).put("type", 1).put("allow", "68608"))
+            }
+            supportRoleIds.forEach { roleId ->
+                put(JSONObject().put("id", roleId).put("type", 0).put("allow", "68608"))
+            }
+        }
+        val body = JSONObject().apply {
+            put("name", channelName.lowercase().take(90))
+            put("type", 0)
+            if (categoryId.isNotBlank()) put("parent_id", categoryId)
+            put("permission_overwrites", overwrites)
+        }
+        return when (val res = executeJson("POST", "/guilds/$guildId/channels", rawToken, body.toString())) {
+            is DiscordApiResult.Success -> DiscordApiResult.Success(JSONObject(res.data).optString("id"))
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
+    suspend fun fetchChannelMessages(rawToken: String, channelId: String, limit: Int = 30): DiscordApiResult<String> {
+        return when (val res = executeJson("GET", "/channels/$channelId/messages?limit=${limit.coerceIn(1, 50)}", rawToken)) {
+            is DiscordApiResult.Success -> {
+                val arr = JSONArray(res.data)
+                val lines = buildList {
+                    for (i in arr.length() - 1 downTo 0) {
+                        val m = arr.getJSONObject(i)
+                        val author = m.optJSONObject("author")?.optString("username", "User") ?: "User"
+                        val content = m.optString("content", "").ifBlank { "[embed/attachment]" }
+                        add("$author: $content")
+                    }
+                }
+                DiscordApiResult.Success(lines.joinToString("\n"))
+            }
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
+    data class RemoteUserProfile(val username: String, val bannerUrl: String?)
+
+    suspend fun fetchUserProfile(rawToken: String, userId: String): RemoteUserProfile? {
+        return when (val res = executeJson("GET", "/users/$userId", rawToken)) {
+            is DiscordApiResult.Success -> {
+                val obj = JSONObject(res.data)
+                val bannerHash = obj.optString("banner", "")
+                val bannerUrl = if (bannerHash.isNotEmpty()) {
+                    "https://cdn.discordapp.com/banners/$userId/$bannerHash.png?size=600"
+                } else null
+                RemoteUserProfile(obj.optString("username", "User"), bannerUrl)
+            }
+            is DiscordApiResult.Failure -> null
+        }
+    }
+
+    data class SpotifyOEmbedMeta(val title: String, val author: String, val thumbnailUrl: String)
+
+    suspend fun fetchSpotifyOEmbedMetadata(spotifyUrl: String): SpotifyOEmbedMeta? = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = URLEncoder.encode(spotifyUrl, "UTF-8")
+            val req = Request.Builder()
+                .url("https://open.spotify.com/oembed?url=$encoded")
+                .header("Accept", "application/json")
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                SpotifyOEmbedMeta(
+                    title = json.optString("title", "Spotify Track"),
+                    author = json.optString("author_name", "Spotify"),
+                    thumbnailUrl = json.optString("thumbnail_url", "")
+                )
+            }
+        }.getOrNull()
+    }
+
     private suspend fun executeJson(
         method: String,
         path: String,

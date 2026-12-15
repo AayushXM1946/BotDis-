@@ -3,11 +3,14 @@ package com.example
 import android.app.Application
 import android.content.Context
 import com.example.data.local.BotStudioDatabase
+import com.example.data.repository.AdvancedModulesRepository
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BotStudioRepository
 import com.example.discord.DiscordRestClient
+import com.example.runtime.AdvancedEventRouter
 import com.example.runtime.BotRuntimeEngine
 import com.example.runtime.CommandAndAutomationProcessor
+import com.example.runtime.LegalMusicPlayerEngine
 import com.example.runtime.NodeJsProjectExporter
 import com.example.security.EncryptedTokenVault
 import com.example.security.SessionPreferences
@@ -26,16 +29,26 @@ class AppContainer(context: Context) {
         db = database,
         vault = tokenVault
     )
+    val advancedRepository: AdvancedModulesRepository = AdvancedModulesRepository(database)
     val discordRestClient: DiscordRestClient = DiscordRestClient()
+    val musicEngine: LegalMusicPlayerEngine = LegalMusicPlayerEngine(discordRestClient)
+    val advancedRouter: AdvancedEventRouter = AdvancedEventRouter(
+        baseRepo = studioRepository,
+        advRepo = advancedRepository,
+        restClient = discordRestClient,
+        musicEngine = musicEngine
+    )
     val processor: CommandAndAutomationProcessor = CommandAndAutomationProcessor(
         repository = studioRepository,
-        restClient = discordRestClient
+        restClient = discordRestClient,
+        advancedRouter = advancedRouter
     )
     val runtimeEngine: BotRuntimeEngine = BotRuntimeEngine(
         appContext = appContext,
         repository = studioRepository,
         restClient = discordRestClient,
-        processor = processor
+        processor = processor,
+        advancedRouter = advancedRouter
     )
     val nodeExporter: NodeJsProjectExporter = NodeJsProjectExporter(appContext)
 }

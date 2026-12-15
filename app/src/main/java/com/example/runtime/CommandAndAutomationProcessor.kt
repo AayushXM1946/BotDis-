@@ -25,7 +25,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class CommandAndAutomationProcessor(
     private val repository: BotStudioRepository,
-    private val restClient: DiscordRestClient
+    private val restClient: DiscordRestClient,
+    private val advancedRouter: AdvancedEventRouter
 ) {
     private val cooldowns = ConcurrentHashMap<String, Long>()
     private val spamBuckets = ConcurrentHashMap<String, MutableList<Long>>()
@@ -49,14 +50,34 @@ class CommandAndAutomationProcessor(
         val userId = userObj?.optString("id", "") ?: ""
         val username = userObj?.optString("username", "User") ?: "User"
         val memberPerms = memberObj?.optString("permissions", "0")?.toLongOrNull() ?: 0L
+        val memberRoleIds = extractRoleIds(memberObj)
 
         if (type == 3) {
             // MESSAGE_COMPONENT (Button or Select Menu interaction)
             val data = payload.optJSONObject("data") ?: return
             val customId = data.optString("custom_id", "")
-            val values = data.optJSONArray("values")
-            val replyText = if (customId.startsWith("studio_select:") && values != null && values.length() > 0) {
-                "Selected option: **${values.optString(0)}**"
+            val valuesArr = data.optJSONArray("values")
+            val selectedValues = mutableListOf<String>()
+            if (valuesArr != null) {
+                for (i in 0 until valuesArr.length()) selectedValues.add(valuesArr.optString(i))
+            }
+            val handledAdvanced = advancedRouter.handleAdvancedComponentInteraction(
+                bot = bot,
+                rawToken = rawToken,
+                interactionId = interactionId,
+                interactionToken = interactionToken,
+                guildId = guildId,
+                channelId = channelId,
+                userId = userId,
+                username = username,
+                memberRoleIds = memberRoleIds,
+                customId = customId,
+                selectedValues = selectedValues
+            )
+            if (handledAdvanced) return
+
+            val replyText = if (customId.startsWith("studio_select:") && selectedValues.isNotEmpty()) {
+                "Selected option: **${selectedValues.first()}**"
             } else {
                 val btnId = customId.removePrefix("studio_btn:")
                 val commands = repository.getEnabledCommands(bot.id)
@@ -77,7 +98,7 @@ class CommandAndAutomationProcessor(
         val commandName = data.optString("name").lowercase()
         val startMs = System.currentTimeMillis()
         val commands = repository.getEnabledCommands(bot.id)
-        val cmd = commands.firstOrNull { it.name.equals(commandName, ignoreCase = true) }
+        val cmd = findCommandByNameOrAlias(commands, commandName)
 
         if (cmd == null) {
             restClient.respondToInteraction(
@@ -133,6 +154,7 @@ class CommandAndAutomationProcessor(
             invokerId = userId,
             invokerName = username,
             invokerAvatar = userObj?.optString("avatar", ""),
+            memberRoleIds = memberRoleIds,
             options = optionsMap,
             resolvedUsers = resolvedUsers,
             gatewayLatencyMs = gatewayLatencyMs,
@@ -179,6 +201,8 @@ class CommandAndAutomationProcessor(
         val userId = author.optString("id", "")
         val username = author.optString("username", "Member")
 
+        val memberRoleIds = extractRoleIds(payload.optJSONObject("member"))
+
         // 1. Moderation Shield (Anti-Spam, Anti-Link, Word Filter)
         val server = if (guildId.isNotEmpty()) repository.getServer(bot.id, guildId) else null
         if (bot.moderationEnabled && (server == null || server.moderationModuleEnabled)) {
@@ -186,17 +210,20 @@ class CommandAndAutomationProcessor(
             if (violated) return
         }
 
-        // 2. Prefix Commands
+        // 1b. Leveling XP + Custom Autoresponders
+        advancedRouter.onMessageReceived(bot, rawToken, guildId, channelId, messageId, userId, username, memberRoleIds, content)
+
+        // 2. Prefix Commands (matching name or aliases)
         val activePrefix = server?.prefixOverride?.takeIf { it.isNotBlank() } ?: bot.commandPrefix
         if (activePrefix.isNotEmpty() && content.startsWith(activePrefix)) {
             val parts = content.removePrefix(activePrefix).trim().split(Regex("\\s+"))
             val cmdName = parts.firstOrNull()?.lowercase().orEmpty()
             val argText = content.removePrefix(activePrefix).trim().removePrefix(cmdName).trim()
             val commands = repository.getEnabledCommands(bot.id)
-            val cmd = commands.firstOrNull {
-                it.name.equals(cmdName, ignoreCase = true) &&
-                    (it.triggerType == CommandTriggerType.PREFIX.name || it.triggerType == CommandTriggerType.BOTH.name)
+            val eligible = commands.filter {
+                it.triggerType == CommandTriggerType.PREFIX.name || it.triggerType == CommandTriggerType.BOTH.name
             }
+            val cmd = findCommandByNameOrAlias(eligible, cmdName)
             if (cmd != null) {
                 val remainingSec = checkAndSetCooldown(bot.id, cmd.name, userId, cmd.cooldownSeconds)
                 if (remainingSec == 0L) {
@@ -216,6 +243,7 @@ class CommandAndAutomationProcessor(
                         invokerId = userId,
                         invokerName = username,
                         invokerAvatar = author.optString("avatar", ""),
+                        memberRoleIds = memberRoleIds,
                         options = optionsMap,
                         resolvedUsers = null,
                         gatewayLatencyMs = gatewayLatencyMs,
@@ -387,6 +415,7 @@ class CommandAndAutomationProcessor(
         invokerId: String,
         invokerName: String,
         invokerAvatar: String?,
+        memberRoleIds: List<String>,
         options: Map<String, String>,
         resolvedUsers: JSONObject?,
         gatewayLatencyMs: Long,
@@ -395,6 +424,50 @@ class CommandAndAutomationProcessor(
     ): Boolean {
         val uptimeSec = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
         val uptimeLabel = "${uptimeSec / 3600}h ${(uptimeSec % 3600) / 60}m ${uptimeSec % 60}s"
+
+        // Evaluate Visual Command Pipeline Conditions (TRIGGER -> CONDITIONS -> ACTIONS -> RESPONSE)
+        val pipeline = StudioJson.decodePipeline(cmd.pipelineJson)
+        for (cond in pipeline.conditions) {
+            val passed = when (cond.conditionType) {
+                "HAS_ROLE" -> cond.targetValue.isBlank() || cond.targetValue in memberRoleIds
+                "IN_CHANNEL" -> cond.targetValue.isBlank() || cond.targetValue == channelId
+                "MESSAGE_CONTAINS" -> cond.targetValue.isBlank() || options.values.any { it.contains(cond.targetValue, ignoreCase = true) }
+                else -> true
+            }
+            if (!passed) {
+                replyHandler("Condition `${cond.conditionType}` was not met for `/${cmd.name}`.", null, null, true)
+                return false
+            }
+        }
+        // Execute configured pipeline actions
+        for (act in pipeline.actions) {
+            when (act.actionType) {
+                "ASSIGN_ROLE" -> if (guildId.isNotBlank() && act.targetValue.isNotBlank()) {
+                    restClient.assignRole(rawToken, guildId, invokerId, act.targetValue)
+                }
+                "REMOVE_ROLE" -> if (guildId.isNotBlank() && act.targetValue.isNotBlank()) {
+                    restClient.removeRole(rawToken, guildId, invokerId, act.targetValue)
+                }
+                "LOG_EVENT" -> repository.logActivity(bot.id, "INFO", "COMMAND", "Pipeline action [${cmd.name}]: ${act.targetValue.ifBlank { "Triggered by $invokerName" }}")
+            }
+        }
+
+        // Delegate to Advanced Router (17 Music commands, ProBot/nQN utilities, Tickets, Leveling, Rules)
+        val advOutcome = advancedRouter.tryHandleAdvancedCommand(
+            bot = bot,
+            cmd = cmd,
+            rawToken = rawToken,
+            guildId = guildId,
+            channelId = channelId,
+            invokerId = invokerId,
+            invokerName = invokerName,
+            memberRoleIds = memberRoleIds,
+            options = options,
+            gatewayLatencyMs = gatewayLatencyMs,
+            startedAtMs = startedAtMs,
+            replyHandler = replyHandler
+        )
+        if (advOutcome != null) return advOutcome
 
         val result: DiscordApiResult<Unit> = when (cmd.name.lowercase()) {
             "ping" -> {
@@ -789,6 +862,23 @@ class CommandAndAutomationProcessor(
         if ((memberPerms and adminBit) != 0L) return true
         val flag = runCatching { DiscordPermissionFlag.valueOf(required) }.getOrNull() ?: return true
         return (memberPerms and flag.bit) != 0L
+    }
+
+    private fun extractRoleIds(memberObj: JSONObject?): List<String> {
+        val arr = memberObj?.optJSONArray("roles") ?: return emptyList()
+        val list = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            arr.optString(i).takeIf { it.isNotBlank() }?.let { list.add(it) }
+        }
+        return list
+    }
+
+    private fun findCommandByNameOrAlias(commands: List<BotCommandEntity>, query: String): BotCommandEntity? {
+        if (query.isBlank()) return null
+        commands.firstOrNull { it.name.equals(query, ignoreCase = true) }?.let { return it }
+        return commands.firstOrNull { cmd ->
+            StudioJson.decodePipeline(cmd.pipelineJson).aliases.any { it.equals(query, ignoreCase = true) }
+        }
     }
 
     private fun checkAndSetCooldown(botId: Long, cmdName: String, userId: String, cooldownSec: Int): Long {

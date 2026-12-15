@@ -55,7 +55,8 @@ class BotRuntimeEngine(
     private val appContext: Context,
     private val repository: BotStudioRepository,
     private val restClient: DiscordRestClient,
-    private val processor: CommandAndAutomationProcessor
+    private val processor: CommandAndAutomationProcessor,
+    private val advancedRouter: AdvancedEventRouter
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _runtimeStates = MutableStateFlow<Map<Long, BotRuntimeSnapshot>>(emptyMap())
@@ -302,23 +303,37 @@ class BotRuntimeEngine(
             "MESSAGE_CREATE" -> {
                 processor.handleMessageCreate(latestBot, rawToken, d, currentPing, session.startedAtMs)
             }
+            "MESSAGE_UPDATE" -> {
+                advancedRouter.logGatewayServerEvent(latestBot, rawToken, eventName, d)
+            }
             "MESSAGE_DELETE" -> {
                 processor.handleGatewayAutomationEvent(latestBot, rawToken, AutomationTriggerType.MESSAGE_DELETED, d)
+                advancedRouter.logGatewayServerEvent(latestBot, rawToken, eventName, d)
             }
             "GUILD_MEMBER_ADD" -> {
                 processor.handleMemberJoin(latestBot, rawToken, d)
+                advancedRouter.logGatewayServerEvent(latestBot, rawToken, eventName, d)
             }
             "GUILD_MEMBER_REMOVE" -> {
                 processor.handleMemberLeave(latestBot, rawToken, d)
+                advancedRouter.logGatewayServerEvent(latestBot, rawToken, eventName, d)
             }
             "GUILD_MEMBER_UPDATE" -> {
                 processor.handleGatewayAutomationEvent(latestBot, rawToken, AutomationTriggerType.ROLE_ASSIGNED, d)
                 if (d.has("nick")) {
                     processor.handleGatewayAutomationEvent(latestBot, rawToken, AutomationTriggerType.NICKNAME_CHANGED, d)
                 }
+                advancedRouter.logGatewayServerEvent(latestBot, rawToken, eventName, d)
             }
             "MESSAGE_REACTION_ADD" -> {
                 processor.handleGatewayAutomationEvent(latestBot, rawToken, AutomationTriggerType.REACTION_ADDED, d)
+                advancedRouter.onReactionEvent(latestBot, rawToken, d, isAdd = true)
+            }
+            "MESSAGE_REACTION_REMOVE" -> {
+                advancedRouter.onReactionEvent(latestBot, rawToken, d, isAdd = false)
+            }
+            "CHANNEL_CREATE", "CHANNEL_DELETE", "CHANNEL_UPDATE", "VOICE_STATE_UPDATE" -> {
+                advancedRouter.logGatewayServerEvent(latestBot, rawToken, eventName, d)
             }
         }
     }
@@ -390,6 +405,7 @@ class BotRuntimeEngine(
                 delay(60_000L)
                 val latestBot = repository.getBot(bot.id) ?: continue
                 processor.triggerScheduledAutomations(latestBot, rawToken)
+                advancedRouter.checkAndFinishExpiredGiveaways(latestBot, rawToken)
             }
         }
     }
@@ -404,9 +420,9 @@ class BotRuntimeEngine(
     }
 
     private fun sendIdentify(bot: BotProjectEntity, rawToken: String, ws: WebSocket, usePrivileged: Boolean) {
-        // Standard intents: GUILDS (1) | GUILD_MESSAGES (512) | GUILD_MESSAGE_REACTIONS (1024) | GUILD_MODERATION (4)
+        // Standard intents: GUILDS (1) | GUILD_MODERATION (4) | GUILD_VOICE_STATES (128) | GUILD_MESSAGES (512) | GUILD_MESSAGE_REACTIONS (1024)
         // Privileged intents: GUILD_MEMBERS (2) | MESSAGE_CONTENT (32768)
-        val standardIntents = (1 shl 0) or (1 shl 2) or (1 shl 9) or (1 shl 10)
+        val standardIntents = (1 shl 0) or (1 shl 2) or (1 shl 7) or (1 shl 9) or (1 shl 10)
         val intents = if (usePrivileged) standardIntents or (1 shl 1) or (1 shl 15) else standardIntents
 
         val activityObj = JSONObject().apply {

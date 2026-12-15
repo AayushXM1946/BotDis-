@@ -7,22 +7,39 @@ import com.example.AppContainer
 import com.example.data.local.ActivityLogEntity
 import com.example.data.local.AnalyticsEventEntity
 import com.example.data.local.AutomationWorkflowEntity
+import com.example.data.local.AutoresponderEntity
 import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotCredentialEntity
 import com.example.data.local.BotProjectEntity
 import com.example.data.local.CommandUsageCount
 import com.example.data.local.DiscordServerEntity
 import com.example.data.local.EmbedTemplateEntity
+import com.example.data.local.GiveawayEntity
+import com.example.data.local.LevelingConfigEntity
+import com.example.data.local.LoggingConfigEntity
+import com.example.data.local.MemberXpEntity
 import com.example.data.local.ModerationConfigEntity
 import com.example.data.local.ModerationWarningEntity
+import com.example.data.local.MusicConfigEntity
+import com.example.data.local.MusicPlaylistEntity
+import com.example.data.local.PermissionProfileEntity
+import com.example.data.local.PollEntity
+import com.example.data.local.RolePanelEntity
+import com.example.data.local.ServerModuleConfigEntity
+import com.example.data.local.SuggestionEntity
+import com.example.data.local.TicketConfigEntity
+import com.example.data.local.TicketEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WelcomeConfigEntity
+import com.example.data.model.StudioDashboardSection
 import com.example.data.model.StudioJson
 import com.example.data.repository.AuthResult
 import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
 import com.example.runtime.BotRuntimeSnapshot
 import com.example.runtime.ExportedBundleResult
+import com.example.runtime.GuildMusicState
+import com.example.runtime.MusicSourceResolution
 import com.example.security.SessionState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -48,9 +65,12 @@ data class StudioActionBanner(
 class StudioViewModel(private val container: AppContainer) : ViewModel() {
     private val authRepo = container.authRepository
     private val repo = container.studioRepository
+    private val advRepo = container.advancedRepository
     private val restClient = container.discordRestClient
     val runtimeEngine = container.runtimeEngine
+    val musicEngine = container.musicEngine
     private val exporter = container.nodeExporter
+    private val advActions = AdvancedStudioActions(repo, advRepo, restClient, musicEngine)
 
     val sessionState: StateFlow<SessionState> = authRepo.sessionFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, SessionState())
@@ -149,6 +169,64 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val runtimeStates: StateFlow<Map<Long, BotRuntimeSnapshot>> = runtimeEngine.runtimeStates
+    val guildMusicQueues: StateFlow<Map<String, GuildMusicState>> = musicEngine.guildQueues
+
+    // --- Reactive Flows for Advanced Modules (Sapphire, ProBot, Music, nQN, Tickets, Giveaways, Polls, Permissions) ---
+    val activeRolePanels: StateFlow<List<RolePanelEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeRolePanels(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeAutoresponders: StateFlow<List<AutoresponderEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeAutoresponders(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeLeveling: StateFlow<LevelingConfigEntity?> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeLevelingConfig(bot.id) else flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeLeaderboard: StateFlow<List<MemberXpEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeLeaderboard(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeLogging: StateFlow<LoggingConfigEntity?> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeLoggingConfig(bot.id) else flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeMusicConfig: StateFlow<MusicConfigEntity?> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeMusicConfig(bot.id) else flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activePlaylists: StateFlow<List<MusicPlaylistEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observePlaylists(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeTicketConfig: StateFlow<TicketConfigEntity?> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeTicketConfig(bot.id) else flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeTickets: StateFlow<List<TicketEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeTickets(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeGiveaways: StateFlow<List<GiveawayEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeGiveaways(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activePolls: StateFlow<List<PollEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observePolls(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeSuggestions: StateFlow<List<SuggestionEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeSuggestions(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activePermissionProfile: StateFlow<PermissionProfileEntity?> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observePermissionProfile(bot.id) else flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeServerModuleConfigs: StateFlow<List<ServerModuleConfigEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) advRepo.observeServerModuleConfigs(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -226,8 +304,9 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         val ownerId = sessionState.value.userId ?: return
         viewModelScope.launch {
             val botId = repo.createBotProject(ownerId, name, description, prefix)
+            advRepo.initializeDefaultsForBot(botId)
             authRepo.setSelectedBotId(botId)
-            emitBanner("Created bot project '$name' with 12 ready-to-run commands.")
+            emitBanner("Created bot project '$name' with 40 ready-to-run commands across all modules.")
             onCreated(botId)
         }
     }
@@ -531,6 +610,242 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    // --- Advanced Modules CRUD & Live Discord Publishing ---
+    fun saveRolePanel(panel: RolePanelEntity) {
+        viewModelScope.launch {
+            advRepo.saveRolePanel(panel)
+            emitBanner("Saved role panel '${panel.title}'.")
+        }
+    }
+
+    fun deleteRolePanel(id: Long) {
+        viewModelScope.launch {
+            advRepo.deleteRolePanel(id)
+            emitBanner("Deleted role panel.")
+        }
+    }
+
+    fun publishRolePanelLive(panel: RolePanelEntity) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (msg, ok) = advActions.publishRolePanelLive(panel)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun saveAutoresponder(item: AutoresponderEntity) {
+        viewModelScope.launch {
+            advRepo.saveAutoresponder(item)
+            emitBanner("Saved autoresponder '${item.triggerText}'.")
+        }
+    }
+
+    fun deleteAutoresponder(id: Long) {
+        viewModelScope.launch {
+            advRepo.deleteAutoresponder(id)
+            emitBanner("Deleted autoresponder.")
+        }
+    }
+
+    fun saveLevelingConfig(config: LevelingConfigEntity) {
+        viewModelScope.launch {
+            advRepo.saveLevelingConfig(config)
+            emitBanner("Leveling & XP settings saved.")
+        }
+    }
+
+    fun resetLeaderboard(botId: Long) {
+        viewModelScope.launch {
+            advRepo.resetLeaderboard(botId)
+            emitBanner("XP leaderboard reset.")
+        }
+    }
+
+    fun saveLoggingConfig(config: LoggingConfigEntity) {
+        viewModelScope.launch {
+            advRepo.saveLoggingConfig(config)
+            emitBanner("Event logging & rules updated.")
+        }
+    }
+
+    fun publishServerRulesLive(botId: Long, channelId: String, rulesText: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (msg, ok) = advActions.publishServerRulesLive(botId, channelId, rulesText)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun saveMusicConfig(config: MusicConfigEntity) {
+        viewModelScope.launch {
+            advRepo.saveMusicConfig(config)
+            emitBanner("Music engine settings saved.")
+        }
+    }
+
+    fun savePlaylist(playlist: MusicPlaylistEntity) {
+        viewModelScope.launch {
+            advRepo.savePlaylist(playlist)
+            emitBanner("Saved playlist '${playlist.name}'.")
+        }
+    }
+
+    fun deletePlaylist(id: Long) {
+        viewModelScope.launch {
+            advRepo.deletePlaylist(id)
+            emitBanner("Deleted playlist.")
+        }
+    }
+
+    fun musicPlayUrl(guildId: String, urlOrLink: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val requester = currentUser.value?.displayName ?: "Studio DJ"
+            val defaultVol = activeMusicConfig.value?.defaultVolume ?: 75
+            when (val res = musicEngine.resolveLegalSource(urlOrLink, requester)) {
+                is MusicSourceResolution.PlayableTrack -> {
+                    musicEngine.enqueueAndPlay(guildId, res.track, defaultVol)
+                    emitBanner("Queued legal audio stream: ${res.track.title}")
+                }
+                is MusicSourceResolution.MetadataOnly -> {
+                    emitBanner("${res.track.title} by ${res.track.artist} — ${res.notice}")
+                }
+                is MusicSourceResolution.Unsupported -> {
+                    emitBanner(res.reason, isError = true)
+                }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun sendNowPlayingToDiscord(botId: Long, guildId: String, channelId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (msg, ok) = advActions.sendNowPlayingToDiscord(botId, guildId, channelId)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun saveTicketConfig(config: TicketConfigEntity) {
+        viewModelScope.launch {
+            advRepo.saveTicketConfig(config)
+            emitBanner("Ticket system settings saved.")
+        }
+    }
+
+    fun publishTicketPanelLive(config: TicketConfigEntity) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (msg, ok) = advActions.publishTicketPanelLive(config)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun assignTicketStaff(ticket: TicketEntity, staffName: String) {
+        viewModelScope.launch {
+            advRepo.saveTicket(ticket.copy(assignedStaffName = staffName))
+            emitBanner("Assigned ticket #${ticket.id} to $staffName.")
+        }
+    }
+
+    fun closeOrReopenTicket(ticket: TicketEntity, close: Boolean) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val staff = currentUser.value?.displayName ?: "Support Staff"
+            val (msg, ok) = advActions.closeOrReopenTicket(ticket, close, staff)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteTicket(id: Long) {
+        viewModelScope.launch {
+            advRepo.deleteTicket(id)
+            emitBanner("Removed ticket record.")
+        }
+    }
+
+    fun createAndPublishGiveaway(giveaway: GiveawayEntity) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (msg, ok) = advActions.publishGiveawayLive(giveaway)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun finishOrRerollGiveaway(giveaway: GiveawayEntity, isReroll: Boolean) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (msg, ok) = advActions.finishOrRerollGiveaway(giveaway, isReroll)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteGiveaway(id: Long) {
+        viewModelScope.launch {
+            advRepo.deleteGiveaway(id)
+            emitBanner("Deleted giveaway.")
+        }
+    }
+
+    fun createAndPublishPoll(poll: PollEntity) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (msg, ok) = advActions.publishPollLive(poll)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun deletePoll(id: Long) {
+        viewModelScope.launch {
+            advRepo.deletePoll(id)
+            emitBanner("Deleted poll.")
+        }
+    }
+
+    fun publishAnnouncementLive(botId: Long, channelId: String, title: String, message: String, colorHex: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (msg, ok) = advActions.publishAnnouncementLive(botId, channelId, title, message, colorHex)
+            emitBanner(msg, isError = !ok)
+            _isBusy.value = false
+        }
+    }
+
+    fun updateSuggestionStatus(suggestion: SuggestionEntity, status: String) {
+        viewModelScope.launch {
+            advRepo.saveSuggestion(suggestion.copy(status = status))
+            emitBanner("Suggestion marked as $status.")
+        }
+    }
+
+    fun deleteSuggestion(id: Long) {
+        viewModelScope.launch {
+            advRepo.deleteSuggestion(id)
+        }
+    }
+
+    fun savePermissionProfile(profile: PermissionProfileEntity) {
+        viewModelScope.launch {
+            advRepo.savePermissionProfile(profile)
+            emitBanner("Permission hierarchy saved.")
+        }
+    }
+
+    fun setServerModuleEnabled(botId: Long, guildId: String, section: StudioDashboardSection, enabled: Boolean) {
+        viewModelScope.launch {
+            advRepo.setModuleEnabledForServer(botId, guildId, section, enabled)
+            emitBanner("${section.title} ${if (enabled) "enabled" else "disabled"} for server.")
+        }
+    }
+
     fun exportNodeJsBundle(botId: Long) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -548,7 +863,14 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 automations = repo.getEnabledAutomations(botId),
                 welcome = repo.getWelcomeConfig(botId),
                 moderation = repo.getModerationConfig(botId),
-                embeds = repo.getEmbedTemplates(botId)
+                embeds = repo.getEmbedTemplates(botId),
+                rolePanels = advRepo.getRolePanels(botId),
+                autoresponders = advRepo.getEnabledAutoresponders(botId),
+                leveling = advRepo.getLevelingConfig(botId),
+                logging = advRepo.getLoggingConfig(botId),
+                music = advRepo.getMusicConfig(botId),
+                tickets = advRepo.getTicketConfig(botId),
+                permissions = advRepo.getPermissionProfile(botId)
             )
             repo.logActivity(botId, "AUDIT", "EXPORT", "Exported Node.js/discord.js bundle (${bundle.fileName}) with zero embedded tokens.")
             _exportEvents.emit(bundle)

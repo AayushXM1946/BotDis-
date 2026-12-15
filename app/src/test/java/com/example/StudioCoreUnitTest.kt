@@ -65,4 +65,39 @@ class StudioCoreUnitTest {
         )
         assertEquals(expected, names)
     }
+
+    @Test
+    fun advancedCatalog_includesAll17MusicCommandsAndAll19DashboardSections() {
+        assertEquals(19, com.example.data.model.StudioDashboardSection.entries.size)
+        val allNames = com.example.data.model.AdvancedBuiltInCommandsCatalog.all.map { it.name }.toSet()
+        val requiredMusic = setOf(
+            "play", "pause", "resume", "skip", "stop", "queue", "nowplaying",
+            "volume", "loop", "shuffle", "clearqueue", "remove", "jump",
+            "seek", "lyrics", "filters", "autoplay"
+        )
+        assertTrue(allNames.containsAll(requiredMusic))
+        assertTrue(allNames.containsAll(setOf("banner", "roleinfo", "channelinfo", "botinfo", "serverstats", "membercount", "rank", "leaderboard", "warn", "tempban", "ticket", "suggest", "rules")))
+    }
+
+    @Test
+    fun levelingMathAndSnowflakeAge_computeDeterministically() {
+        val xpLvl1 = com.example.data.repository.AdvancedModulesRepository.xpRequiredForLevel(1)
+        val xpLvl5 = com.example.data.repository.AdvancedModulesRepository.xpRequiredForLevel(5)
+        assertTrue(xpLvl5 > xpLvl1)
+        assertEquals(0, com.example.data.repository.AdvancedModulesRepository.levelForTotalXp(0))
+        assertEquals(1, com.example.data.repository.AdvancedModulesRepository.levelForTotalXp(xpLvl1))
+        assertTrue(com.example.data.repository.AdvancedModulesRepository.levelForTotalXp(xpLvl5) >= 5)
+        // Discord official epoch snowflake (2015) should be > 365 days old
+        assertTrue(com.example.data.repository.AdvancedModulesRepository.discordAccountAgeDaysFromSnowflake("80351110224678912") > 365L)
+    }
+
+    @Test
+    fun legalMusicPolicy_blocksUnauthorizedYouTubeExtractionAndAcceptsDirectHttpsMp3() = kotlinx.coroutines.runBlocking {
+        val engine = com.example.runtime.LegalMusicPlayerEngine(com.example.discord.DiscordRestClient())
+        val ytRes = engine.resolveLegalSource("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Tester")
+        assertTrue(ytRes is com.example.runtime.MusicSourceResolution.Unsupported)
+
+        val mp3Res = engine.resolveLegalSource("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3", "Tester")
+        assertTrue(mp3Res is com.example.runtime.MusicSourceResolution.PlayableTrack)
+    }
 }

@@ -50,9 +50,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotProjectEntity
+import com.example.data.model.CommandActionSpec
 import com.example.data.model.CommandArgType
 import com.example.data.model.CommandArgument
 import com.example.data.model.CommandComponentsSpec
+import com.example.data.model.CommandConditionSpec
+import com.example.data.model.CommandPipelineSpec
 import com.example.data.model.CommandResponseType
 import com.example.data.model.CommandTriggerType
 import com.example.data.model.InteractiveButtonSpec
@@ -228,6 +231,17 @@ private fun CommandEditorView(
     var newArgType by remember { mutableStateOf(CommandArgType.STRING) }
     var newArgRequired by remember { mutableStateOf(false) }
 
+    val initPipeline = remember { initial?.let { StudioJson.decodePipeline(it.pipelineJson) } ?: CommandPipelineSpec() }
+    var aliasesCsv by remember { mutableStateOf(initPipeline.aliases.joinToString(", ")) }
+    val pipelineConditions = remember { mutableStateListOf<CommandConditionSpec>().apply { addAll(initPipeline.conditions) } }
+    val pipelineActions = remember { mutableStateListOf<CommandActionSpec>().apply { addAll(initPipeline.actions) } }
+
+    var newCondType by remember { mutableStateOf("HAS_ROLE") }
+    var newCondVal by remember { mutableStateOf("") }
+    var newActType by remember { mutableStateOf("ASSIGN_ROLE") }
+    var newActTarget by remember { mutableStateOf("") }
+    var newActMsg by remember { mutableStateOf("") }
+
     var newBtnLabel by remember { mutableStateOf("") }
     var newBtnReply by remember { mutableStateOf("") }
     var newOptLabel by remember { mutableStateOf("") }
@@ -373,6 +387,84 @@ private fun CommandEditorView(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = aliasesCsv,
+                    onValueChange = { aliasesCsv = it },
+                    label = { Text("Command Aliases (comma-separated, e.g. p, latency)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("cmd_aliases_input")
+                )
+            }
+        }
+
+        // Visual Pipeline Builder: TRIGGER -> CONDITIONS -> ACTIONS -> RESPONSE
+        item {
+            StudioCard {
+                Text("Visual Pipeline: TRIGGER → CONDITIONS → ACTIONS → RESPONSE", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Conditions (${pipelineConditions.size})", style = MaterialTheme.typography.titleSmall)
+                pipelineConditions.forEachIndexed { idx, c ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("IF ${c.conditionType} == ${c.targetValue}", style = MaterialTheme.typography.bodySmall)
+                        IconButton(onClick = { pipelineConditions.removeAt(idx) }) { Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove condition") }
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf("HAS_ROLE", "IN_CHANNEL", "MESSAGE_CONTAINS")) { ct ->
+                        FilterChip(selected = newCondType == ct, onClick = { newCondType = ct }, label = { Text(ct) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = newCondVal,
+                        onValueChange = { newCondVal = it },
+                        label = { Text("Role ID / Channel ID / Keyword") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (newCondVal.isNotBlank()) {
+                                pipelineConditions.add(CommandConditionSpec(newCondType, newCondVal.trim()))
+                                newCondVal = ""
+                            }
+                        }
+                    ) { Text("+ Cond") }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("Pre-Response Actions (${pipelineActions.size})", style = MaterialTheme.typography.titleSmall)
+                pipelineActions.forEachIndexed { idx, a ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("DO ${a.actionType} → ${a.targetValue}", style = MaterialTheme.typography.bodySmall)
+                        IconButton(onClick = { pipelineActions.removeAt(idx) }) { Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove action") }
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf("ASSIGN_ROLE", "REMOVE_ROLE", "LOG_EVENT")) { at ->
+                        FilterChip(selected = newActType == at, onClick = { newActType = at }, label = { Text(at) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = if (newActType == "LOG_EVENT") newActMsg else newActTarget,
+                        onValueChange = { if (newActType == "LOG_EVENT") newActMsg = it else newActTarget = it },
+                        label = { Text(if (newActType == "LOG_EVENT") "Log Event Note" else "Target Role ID") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val target = if (newActType == "LOG_EVENT") newActMsg.trim() else newActTarget.trim()
+                            if (target.isNotBlank()) {
+                                pipelineActions.add(CommandActionSpec(newActType, target))
+                                newActTarget = ""
+                                newActMsg = ""
+                            }
+                        }
+                    ) { Text("+ Action") }
+                }
             }
         }
 
@@ -541,6 +633,15 @@ private fun CommandEditorView(
                         selectPlaceholder = selectPlaceholder.trim(),
                         selectOptions = selectOptions.toList()
                     )
+                    val aliasesList = aliasesCsv.split(",")
+                        .map { EncryptedTokenVault.sanitizeDiscordCommandName(it) }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    val pipelineSpec = CommandPipelineSpec(
+                        aliases = aliasesList,
+                        conditions = pipelineConditions.toList(),
+                        actions = pipelineActions.toList()
+                    )
                     onSave(
                         BotCommandEntity(
                             id = initial?.id ?: 0,
@@ -556,6 +657,7 @@ private fun CommandEditorView(
                             embedTitle = embedTitle.trim(),
                             embedColorHex = embedColor.trim().ifBlank { "#5865F2" },
                             componentsJson = StudioJson.encodeComponents(comps),
+                            pipelineJson = StudioJson.encodePipeline(pipelineSpec),
                             isBuiltIn = initial?.isBuiltIn ?: false,
                             enabled = initial?.enabled ?: true
                         )

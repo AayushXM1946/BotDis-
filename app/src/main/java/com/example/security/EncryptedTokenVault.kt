@@ -103,7 +103,7 @@ class EncryptedTokenVault(
         fun validateHttpsUrl(rawUrl: String): String? {
             val trimmed = rawUrl.trim()
             if (trimmed.isEmpty()) return null
-            val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+            val parsed = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
             val scheme = parsed.scheme?.lowercase() ?: return null
             val host = parsed.host?.lowercase() ?: return null
             if (scheme != "https") return null

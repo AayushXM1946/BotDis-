@@ -4,10 +4,17 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.data.local.AutomationWorkflowEntity
+import com.example.data.local.AutoresponderEntity
 import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotProjectEntity
 import com.example.data.local.EmbedTemplateEntity
+import com.example.data.local.LevelingConfigEntity
+import com.example.data.local.LoggingConfigEntity
 import com.example.data.local.ModerationConfigEntity
+import com.example.data.local.MusicConfigEntity
+import com.example.data.local.PermissionProfileEntity
+import com.example.data.local.RolePanelEntity
+import com.example.data.local.TicketConfigEntity
 import com.example.data.local.WelcomeConfigEntity
 import com.example.data.model.StudioJson
 import com.example.security.EncryptedTokenVault
@@ -40,7 +47,14 @@ class NodeJsProjectExporter(private val context: Context) {
         automations: List<AutomationWorkflowEntity>,
         welcome: WelcomeConfigEntity?,
         moderation: ModerationConfigEntity?,
-        embeds: List<EmbedTemplateEntity>
+        embeds: List<EmbedTemplateEntity>,
+        rolePanels: List<RolePanelEntity> = emptyList(),
+        autoresponders: List<AutoresponderEntity> = emptyList(),
+        leveling: LevelingConfigEntity? = null,
+        logging: LoggingConfigEntity? = null,
+        music: MusicConfigEntity? = null,
+        tickets: TicketConfigEntity? = null,
+        permissions: PermissionProfileEntity? = null
     ): ExportedBundleResult = withContext(Dispatchers.IO) {
         val safeSlug = EncryptedTokenVault.sanitizeDiscordCommandName(bot.name).ifEmpty { "discord-bot" }
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
@@ -50,7 +64,10 @@ class NodeJsProjectExporter(private val context: Context) {
         val files = linkedMapOf(
             "package.json" to buildPackageJson(safeSlug, bot),
             ".env.example" to buildEnvExample(applicationId),
-            "config.json" to buildConfigJson(bot, commands, automations, welcome, moderation, embeds),
+            "config.json" to buildConfigJson(
+                bot, commands, automations, welcome, moderation, embeds,
+                rolePanels, autoresponders, leveling, logging, music, tickets, permissions
+            ),
             "index.js" to buildIndexJs(),
             "Dockerfile" to buildDockerfile(),
             "README.md" to buildReadme(bot, safeSlug)
@@ -87,6 +104,7 @@ class NodeJsProjectExporter(private val context: Context) {
   },
   "dependencies": {
     "discord.js": "^14.16.3",
+    "@discordjs/voice": "^0.17.0",
     "dotenv": "^16.4.7"
   },
   "engines": {
@@ -108,7 +126,14 @@ DISCORD_APPLICATION_ID=${applicationId.trim()}
         automations: List<AutomationWorkflowEntity>,
         welcome: WelcomeConfigEntity?,
         moderation: ModerationConfigEntity?,
-        embeds: List<EmbedTemplateEntity>
+        embeds: List<EmbedTemplateEntity>,
+        rolePanels: List<RolePanelEntity>,
+        autoresponders: List<AutoresponderEntity>,
+        leveling: LevelingConfigEntity?,
+        logging: LoggingConfigEntity?,
+        music: MusicConfigEntity?,
+        tickets: TicketConfigEntity?,
+        permissions: PermissionProfileEntity?
     ): String {
         val root = JSONObject().apply {
             put("name", bot.name)
@@ -129,6 +154,7 @@ DISCORD_APPLICATION_ID=${applicationId.trim()}
                         put("responseBody", cmd.responseBody)
                         put("embedTitle", cmd.embedTitle)
                         put("embedColorHex", cmd.embedColorHex)
+                        put("pipeline", JSONObject(cmd.pipelineJson.ifBlank { "{}" }))
                     })
                 }
             })
@@ -158,6 +184,48 @@ DISCORD_APPLICATION_ID=${applicationId.trim()}
                     put("antiSpamEnabled", moderation.antiSpamEnabled)
                     put("wordFilterEnabled", moderation.wordFilterEnabled)
                     put("filteredWordsCsv", moderation.filteredWordsCsv)
+                })
+            }
+            put("rolePanelsCount", rolePanels.size)
+            put("autorespondersCount", autoresponders.size)
+            if (leveling != null) {
+                put("leveling", JSONObject().apply {
+                    put("enabled", leveling.enabled)
+                    put("xpMin", leveling.xpPerMessageMin)
+                    put("xpMax", leveling.xpPerMessageMax)
+                    put("xpMultiplier", leveling.xpMultiplier.toDouble())
+                })
+            }
+            if (logging != null) {
+                put("logging", JSONObject().apply {
+                    put("defaultLogChannelId", logging.defaultLogChannelId)
+                    put("logMessageEdits", logging.logMessageEdits)
+                    put("logMessageDeletes", logging.logMessageDeletes)
+                    put("logVoiceActivity", logging.logVoiceActivity)
+                })
+            }
+            if (music != null) {
+                put("music", JSONObject().apply {
+                    put("enabled", music.enabled)
+                    put("defaultVolume", music.defaultVolume)
+                    put("djRoleId", music.djRoleId)
+                    put("idleDisconnectMinutes", music.idleDisconnectMinutes)
+                    put("legalDirectStreamsOnly", true)
+                })
+            }
+            if (tickets != null) {
+                put("tickets", JSONObject().apply {
+                    put("enabled", tickets.enabled)
+                    put("categories", JSONArray(tickets.categoriesJson))
+                    put("supportRoleIdsCsv", tickets.supportRoleIdsCsv)
+                })
+            }
+            if (permissions != null) {
+                put("permissions", JSONObject().apply {
+                    put("adminRoleIdsCsv", permissions.adminRoleIdsCsv)
+                    put("moderatorRoleIdsCsv", permissions.moderatorRoleIdsCsv)
+                    put("djRoleIdsCsv", permissions.djRoleIdsCsv)
+                    put("supportRoleIdsCsv", permissions.supportRoleIdsCsv)
                 })
             }
             put("embedTemplatesCount", embeds.size)
