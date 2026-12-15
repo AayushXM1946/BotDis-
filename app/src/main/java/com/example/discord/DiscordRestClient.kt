@@ -458,6 +458,25 @@ class DiscordRestClient(
         }.getOrNull()
     }
 
+    suspend fun fetchYouTubeOEmbedMetadata(youtubeWatchUrl: String): SpotifyOEmbedMeta? = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = URLEncoder.encode(youtubeWatchUrl, "UTF-8")
+            val req = Request.Builder()
+                .url("https://www.youtube.com/oembed?url=$encoded&format=json")
+                .header("Accept", "application/json")
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                SpotifyOEmbedMeta(
+                    title = json.optString("title", "YouTube Music Track"),
+                    author = json.optString("author_name", "YouTube"),
+                    thumbnailUrl = json.optString("thumbnail_url", "")
+                )
+            }
+        }.getOrNull()
+    }
+
     private suspend fun executeJson(
         method: String,
         path: String,

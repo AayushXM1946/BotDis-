@@ -92,10 +92,22 @@ class StudioCoreUnitTest {
     }
 
     @Test
-    fun legalMusicPolicy_blocksUnauthorizedYouTubeExtractionAndAcceptsDirectHttpsMp3() = kotlinx.coroutines.runBlocking {
+    fun legalMusicPolicy_supportsOfficialYouTubeEmbedAndDirectHttpsMp3() = kotlinx.coroutines.runBlocking {
         val engine = com.example.runtime.LegalMusicPlayerEngine(com.example.discord.DiscordRestClient())
+
+        assertEquals("dQw4w9WgXcQ", com.example.runtime.LegalMusicPlayerEngine.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", com.example.runtime.LegalMusicPlayerEngine.extractYouTubeVideoId("https://youtu.be/dQw4w9WgXcQ?si=test"))
+        assertEquals("dQw4w9WgXcQ", com.example.runtime.LegalMusicPlayerEngine.extractYouTubeVideoId("https://music.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertNull(com.example.runtime.LegalMusicPlayerEngine.extractYouTubeVideoId("https://www.youtube.com/watch?v=invalid!"))
+
         val ytRes = engine.resolveLegalSource("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Tester")
-        assertTrue(ytRes is com.example.runtime.MusicSourceResolution.Unsupported)
+        assertTrue(ytRes is com.example.runtime.MusicSourceResolution.PlayableTrack)
+        val ytTrack = (ytRes as com.example.runtime.MusicSourceResolution.PlayableTrack).track
+        assertEquals("YOUTUBE_EMBED", ytTrack.sourceType)
+        assertEquals("dQw4w9WgXcQ", ytTrack.streamUrl)
+
+        val badYt = engine.resolveLegalSource("https://www.youtube.com/watch?v=bad", "Tester")
+        assertTrue(badYt is com.example.runtime.MusicSourceResolution.Unsupported)
 
         val mp3Res = engine.resolveLegalSource("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3", "Tester")
         assertTrue(mp3Res is com.example.runtime.MusicSourceResolution.PlayableTrack)

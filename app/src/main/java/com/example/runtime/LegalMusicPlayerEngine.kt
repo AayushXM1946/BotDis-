@@ -69,10 +69,26 @@ class LegalMusicPlayerEngine(
         }
 
         val lower = trimmed.lowercase()
-        // Explicitly reject unauthorized YouTube / DRM extraction attempts
+        // Official YouTube & YouTube Music URLs -> played via official visible YouTube IFrame Embed + oEmbed metadata (no unauthorized stream extraction)
         if (lower.contains("youtube.com") || lower.contains("youtu.be") || lower.contains("music.youtube.com")) {
-            return MusicSourceResolution.Unsupported(
-                "Unauthorized YouTube audio extraction is disabled to respect copyright and platform terms. Provide a legally permitted direct HTTPS audio stream (MP3/OGG/WAV/Internet Archive/Radio) or open the Spotify metadata card."
+            val videoId = extractYouTubeVideoId(trimmed)
+                ?: return MusicSourceResolution.Unsupported(
+                    "Invalid YouTube link. Paste a valid YouTube or YouTube Music video URL (e.g. https://youtu.be/VIDEO_ID or https://www.youtube.com/watch?v=VIDEO_ID)."
+                )
+            val canonicalWatchUrl = "https://www.youtube.com/watch?v=$videoId"
+            val meta = restClient.fetchYouTubeOEmbedMetadata(canonicalWatchUrl)
+            return MusicSourceResolution.PlayableTrack(
+                MusicTrackSpec(
+                    id = UUID.randomUUID().toString().take(8),
+                    title = meta?.title?.takeIf { it.isNotBlank() } ?: "YouTube Track ($videoId)",
+                    artist = meta?.author?.takeIf { it.isNotBlank() } ?: "YouTube",
+                    streamUrl = videoId, // Strictly validated 11-char video ID for official YouTube IFrame Embed
+                    sourceType = "YOUTUBE_EMBED",
+                    thumbnailUrl = meta?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                        ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    durationSec = 0,
+                    requestedBy = requestedBy
+                )
             )
         }
 
@@ -143,8 +159,12 @@ class LegalMusicPlayerEngine(
             current.copy(queue = current.queue + track, lastError = null)
         }
         setGuildState(guildId, updated)
-        if (current.currentTrack == null && track.streamUrl.isNotBlank()) {
-            startRealAudioPlayback(guildId, track, updated.volume)
+        if (current.currentTrack == null) {
+            if (track.sourceType == "YOUTUBE_EMBED") {
+                releaseMediaPlayer()
+            } else if (track.streamUrl.isNotBlank()) {
+                startRealAudioPlayback(guildId, track, updated.volume)
+            }
         }
         return updated
     }
@@ -162,7 +182,9 @@ class LegalMusicPlayerEngine(
     fun resume(guildId: String): Boolean {
         val state = _guildQueues.value[guildId] ?: return false
         if (state.currentTrack == null) return false
-        if (activeAudioGuildId == guildId) {
+        if (state.currentTrack.sourceType == "YOUTUBE_EMBED") {
+            releaseMediaPlayer()
+        } else if (activeAudioGuildId == guildId) {
             runCatching { activeMediaPlayer?.start() }
         } else if (state.currentTrack.streamUrl.isNotBlank()) {
             startRealAudioPlayback(guildId, state.currentTrack, state.volume)
@@ -202,7 +224,9 @@ class LegalMusicPlayerEngine(
             lastError = null
         )
         setGuildState(guildId, updated)
-        if (nextTrack.streamUrl.isNotBlank()) {
+        if (nextTrack.sourceType == "YOUTUBE_EMBED") {
+            releaseMediaPlayer()
+        } else if (nextTrack.streamUrl.isNotBlank()) {
             startRealAudioPlayback(guildId, nextTrack, updated.volume)
         }
         return nextTrack
@@ -285,7 +309,9 @@ class LegalMusicPlayerEngine(
         val remaining = prev.queue.drop(idx + 1)
         val updated = prev.copy(currentTrack = target, queue = remaining, isPlaying = true, isPaused = false, positionSec = 0)
         setGuildState(guildId, updated)
-        if (target.streamUrl.isNotBlank()) {
+        if (target.sourceType == "YOUTUBE_EMBED") {
+            releaseMediaPlayer()
+        } else if (target.streamUrl.isNotBlank()) {
             startRealAudioPlayback(guildId, target, updated.volume)
         }
         return target
@@ -410,20 +436,25 @@ class LegalMusicPlayerEngine(
             }
             val timeLabel = if (dur > 0) "${formatTime(pos)} / ${formatTime(dur)}" else "${formatTime(pos)} / LIVE"
 
+            val isYouTube = track?.sourceType == "YOUTUBE_EMBED"
+            val ytWatchLine = if (isYouTube && !track?.streamUrl.isNullOrBlank()) {
+                "\n**YouTube Player:** https://www.youtube.com/watch?v=${track!!.streamUrl}"
+            } else ""
+
             val embed = JSONObject().apply {
                 put("title", if (state.isPaused) "⏸ Paused — ${track?.title ?: "Nothing Playing"}" else "🎵 Now Playing — ${track?.title ?: "Nothing Playing"}")
                 put(
                     "description",
                     if (track != null) {
-                        "**Artist / Source:** ${track.artist}\n" +
+                        "**Artist / Channel:** ${track.artist}\n" +
                             "**Progress:** `$bar` `$timeLabel`\n" +
                             "**Volume:** ${state.volume}% • **Loop:** ${state.loopMode.label} • **Filter:** ${state.filter.label}\n" +
-                            "**Queue:** ${state.queue.size} upcoming • **Autoplay:** ${if (state.autoplay) "On" else "Off"}"
+                            "**Queue:** ${state.queue.size} upcoming • **Autoplay:** ${if (state.autoplay) "On" else "Off"}$ytWatchLine"
                     } else {
-                        "Queue is empty. Use `/play <direct HTTPS audio URL>` to start streaming."
+                        "Queue is empty. Use `/play <YouTube URL or HTTPS audio URL>` to start playing."
                     }
                 )
-                put("color", 0x5865F2)
+                put("color", if (isYouTube) 0xFF0000 else 0x5865F2)
                 if (!track?.thumbnailUrl.isNullOrBlank()) {
                     put("thumbnail", JSONObject().put("url", track!!.thumbnailUrl))
                 }
@@ -439,6 +470,34 @@ class LegalMusicPlayerEngine(
             }
             val components = JSONArray().put(JSONObject().put("type", 1).put("components", row))
             return Pair(embed, components)
+        }
+
+        private val YOUTUBE_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+
+        fun extractYouTubeVideoId(rawUrl: String): String? {
+            val safe = EncryptedTokenVault.validateHttpsUrl(rawUrl) ?: return null
+            val uri = runCatching { java.net.URI(safe) }.getOrNull() ?: return null
+            val host = uri.host?.lowercase().orEmpty()
+            val path = uri.path.orEmpty().trim('/')
+            val candidate = when {
+                host == "youtu.be" || host == "www.youtu.be" -> path.substringBefore("/")
+                host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com" || host == "music.youtube.com" -> {
+                    when {
+                        path == "watch" || path.startsWith("watch") -> {
+                            uri.rawQuery.orEmpty().split("&")
+                                .firstOrNull { it.startsWith("v=") }
+                                ?.removePrefix("v=")
+                                ?.substringBefore("&")
+                        }
+                        path.startsWith("shorts/") -> path.removePrefix("shorts/").substringBefore("/")
+                        path.startsWith("embed/") -> path.removePrefix("embed/").substringBefore("/")
+                        path.startsWith("live/") -> path.removePrefix("live/").substringBefore("/")
+                        else -> null
+                    }
+                }
+                else -> null
+            }?.trim()
+            return candidate?.takeIf { YOUTUBE_ID_REGEX.matches(it) }
         }
 
         fun formatTime(seconds: Int): String {

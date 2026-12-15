@@ -1,11 +1,19 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,7 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ClearAll
@@ -39,6 +49,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,9 +57,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.BotProjectEntity
 import com.example.data.local.DiscordServerEntity
 import com.example.data.local.MusicConfigEntity
@@ -141,15 +158,16 @@ fun MusicStudioScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "Copyright & Legal Compliance: Plays direct public HTTPS audio streams (.mp3, .ogg, .wav, .aac, .opus, licensed internet radio) and displays official Spotify oEmbed metadata. Unauthorized YouTube/DRM stream extraction is intentionally blocked.",
+                    "Official Playback Support: Plays YouTube & YouTube Music videos through the official visible YouTube IFrame Embed player (pauses when app backgrounds per YouTube ToS), direct public HTTPS audio streams (.mp3, .ogg, .wav, .aac, radio), and Spotify oEmbed metadata.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // Now Playing Card & Real MediaPlayer Controls
+        // Now Playing Card & Real Audio / Official YouTube Embed Player
         item {
+            val context = LocalContext.current
             StudioCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -171,16 +189,37 @@ fun MusicStudioScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    val progress = if (state.durationSec > 0) (state.positionSec.toFloat() / state.durationSec.toFloat()).coerceIn(0f, 1f) else 0f
-                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(LegalMusicPlayerEngine.formatTime(state.positionSec), style = MaterialTheme.typography.labelSmall)
-                        Text(if (state.durationSec > 0) LegalMusicPlayerEngine.formatTime(state.durationSec) else "LIVE", style = MaterialTheme.typography.labelSmall)
+                    if (current.sourceType == "YOUTUBE_EMBED" && current.streamUrl.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        YouTubeOfficialEmbedPlayer(
+                            videoId = current.streamUrl,
+                            isPaused = state.isPaused,
+                            volumePercent = state.volume
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val watchUri = Uri.parse("https://www.youtube.com/watch?v=${current.streamUrl}")
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, watchUri)) }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open on YouTube")
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val progress = if (state.durationSec > 0) (state.positionSec.toFloat() / state.durationSec.toFloat()).coerceIn(0f, 1f) else 0f
+                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(LegalMusicPlayerEngine.formatTime(state.positionSec), style = MaterialTheme.typography.labelSmall)
+                            Text(if (state.durationSec > 0) LegalMusicPlayerEngine.formatTime(state.durationSec) else "LIVE", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 } else {
-                    Text("No track currently playing in this server queue.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("No track currently playing in this server queue. Paste a YouTube link or HTTPS audio URL below.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 if (!state.lastError.isNullOrBlank()) {
@@ -250,8 +289,8 @@ fun MusicStudioScreen(
                 OutlinedTextField(
                     value = streamUrlInput,
                     onValueChange = { streamUrlInput = it },
-                    label = { Text("Direct Legal HTTPS Audio URL or Spotify Link") },
-                    placeholder = { Text("https://.../track.mp3 or open.spotify.com/track/...") },
+                    label = { Text("YouTube / YouTube Music URL, Direct Audio URL, or Spotify Link") },
+                    placeholder = { Text("https://youtu.be/... or https://.../track.mp3") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("music_url_input")
                 )
@@ -471,4 +510,123 @@ fun MusicStudioScreen(
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
+}
+
+/**
+ * Visible, YouTube ToS-compliant Official YouTube IFrame Player.
+ * Strictly validates the 11-character video ID, blocks untrusted navigations, disables file access,
+ * and pauses automatically when the screen goes to background.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun YouTubeOfficialEmbedPlayer(
+    videoId: String,
+    isPaused: Boolean,
+    volumePercent: Int
+) {
+    val safeId = remember(videoId) {
+        videoId.takeIf { Regex("^[A-Za-z0-9_-]{11}$").matches(it) }
+    } ?: return
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var loadedVideoId by remember { mutableStateOf("") }
+
+    DisposableEffect(lifecycleOwner, safeId) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    webViewRef?.evaluateJavascript("if(window.ytPlayer && window.ytPlayer.pauseVideo){window.ytPlayer.pauseVideo();}", null)
+                    webViewRef?.onPause()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    webViewRef?.onResume()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            webViewRef?.stopLoading()
+            webViewRef?.onPause()
+            webViewRef?.destroy()
+            webViewRef = null
+        }
+    }
+
+    val playerHtml = remember(safeId) {
+        """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+          <style>
+            html, body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
+            #player { width:100%; height:100%; }
+          </style>
+        </head>
+        <body>
+          <div id="player"></div>
+          <script src="https://www.youtube.com/iframe_api"></script>
+          <script>
+            var ytPlayer;
+            function onYouTubeIframeAPIReady() {
+              ytPlayer = new YT.Player('player', {
+                videoId: '$safeId',
+                playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1, origin: 'https://www.youtube-nocookie.com' },
+                events: {
+                  onReady: function(e) { e.target.playVideo(); }
+                }
+              });
+            }
+          </script>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
+    AndroidView(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(12.dp))
+            .testTag("youtube_official_embed_player"),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val host = request?.url?.host?.lowercase().orEmpty()
+                        val allowed = host.endsWith("youtube-nocookie.com") ||
+                            host.endsWith("youtube.com") ||
+                            host.endsWith("youtu.be")
+                        return !allowed
+                    }
+                }
+                loadedVideoId = safeId
+                loadDataWithBaseURL("https://www.youtube-nocookie.com", playerHtml, "text/html", "UTF-8", null)
+                webViewRef = this
+            }
+        },
+        update = { wv ->
+            webViewRef = wv
+            if (loadedVideoId != safeId) {
+                loadedVideoId = safeId
+                wv.loadDataWithBaseURL("https://www.youtube-nocookie.com", playerHtml, "text/html", "UTF-8", null)
+            } else {
+                val cmd = if (isPaused) "pauseVideo" else "playVideo"
+                val vol = volumePercent.coerceIn(0, 100)
+                wv.evaluateJavascript(
+                    "if(window.ytPlayer){ if(window.ytPlayer.$cmd){window.ytPlayer.$cmd();} if(window.ytPlayer.setVolume){window.ytPlayer.setVolume($vol);} }",
+                    null
+                )
+            }
+        }
+    )
 }
