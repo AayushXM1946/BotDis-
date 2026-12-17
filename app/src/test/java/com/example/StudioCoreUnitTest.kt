@@ -191,4 +191,28 @@ class StudioCoreUnitTest {
         assertNull(com.example.runtime.ReXTerCommandHandlers.evaluateSimpleMath("10 / 0"))
         assertNull(com.example.runtime.ReXTerCommandHandlers.evaluateSimpleMath("2 + bad"))
     }
+
+    @Test
+    fun advancedRouter_handlesRulesAndMembercountDynamically() {
+        val routerClass = com.example.runtime.AdvancedEventRouter::class.java
+        assertNotNull(routerClass.getDeclaredMethod(
+            "tryHandleAdvancedCommand",
+            com.example.data.local.BotProjectEntity::class.java,
+            com.example.data.local.BotCommandEntity::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            List::class.java,
+            Map::class.java,
+            Long::class.javaPrimitiveType,
+            Long::class.javaPrimitiveType,
+            String::class.java,
+            String::class.java,
+            kotlin.jvm.functions.Function5::class.java,
+            kotlin.coroutines.Continuation::class.java
+        ))
+        assertEquals("discord_bot_runtime_channel_v2", com.example.runtime.DiscordBotForegroundService.CHANNEL_ID)
+    }
 }

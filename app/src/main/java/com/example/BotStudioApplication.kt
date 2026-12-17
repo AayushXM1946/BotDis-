@@ -39,7 +39,7 @@ class AppContainer(context: Context) {
         vault = tokenVault
     )
     val rexterRepository: ReXTerRepository = ReXTerRepository(database)
-    val rexterAiService: ReXTerAiService = ReXTerAiService()
+    val rexterAiService: ReXTerAiService = ReXTerAiService(appContext)
     val discordRestClient: DiscordRestClient = DiscordRestClient()
     val cloudHostingClient: CloudHostingClient = CloudHostingClient()
     val musicEngine: LegalMusicPlayerEngine = LegalMusicPlayerEngine(discordRestClient)

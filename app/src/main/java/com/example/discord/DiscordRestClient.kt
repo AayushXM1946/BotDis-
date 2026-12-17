@@ -42,6 +42,16 @@ data class DiscordGuildRemote(
     val approximateMemberCount: Int
 )
 
+data class DiscordGuildLiveDetails(
+    val id: String,
+    val name: String,
+    val iconUrl: String?,
+    val memberCount: Int,
+    val onlineCount: Int,
+    val channels: List<DiscordChannelSummary>,
+    val roles: List<DiscordRoleSummary>
+)
+
 sealed interface DiscordApiResult<out T> {
     data class Success<T>(val data: T) : DiscordApiResult<T>
     data class Failure(val code: Int, val message: String) : DiscordApiResult<Nothing>
@@ -185,6 +195,31 @@ class DiscordRestClient(
         }
     }
 
+    suspend fun fetchGuildLiveDetails(rawToken: String, guildId: String): DiscordGuildLiveDetails? {
+        if (guildId.isBlank()) return null
+        val guildRes = executeJson("GET", "/guilds/$guildId?with_counts=true", rawToken)
+        if (guildRes !is DiscordApiResult.Success) return null
+        val obj = runCatching { JSONObject(guildRes.data) }.getOrNull() ?: return null
+        val iconHash = obj.optString("icon", "")
+        val iconUrl = if (iconHash.isNotEmpty()) {
+            "https://cdn.discordapp.com/icons/$guildId/$iconHash.png?size=128"
+        } else null
+        val approxMembers = obj.optInt("approximate_member_count", 0)
+            .takeIf { it > 0 } ?: obj.optInt("member_count", 0)
+        val approxPresence = obj.optInt("approximate_presence_count", 0)
+        val channels = (fetchGuildChannels(rawToken, guildId) as? DiscordApiResult.Success)?.data ?: emptyList()
+        val roles = (fetchGuildRoles(rawToken, guildId) as? DiscordApiResult.Success)?.data ?: emptyList()
+        return DiscordGuildLiveDetails(
+            id = guildId,
+            name = obj.optString("name", "Discord Server"),
+            iconUrl = iconUrl,
+            memberCount = approxMembers,
+            onlineCount = approxPresence,
+            channels = channels,
+            roles = roles
+        )
+    }
+
     suspend fun registerGlobalSlashCommands(
         rawToken: String,
         applicationId: String,
@@ -192,11 +227,16 @@ class DiscordRestClient(
     ): DiscordApiResult<Int> {
         val slashCommands = commands.filter {
             it.enabled && (it.triggerType == CommandTriggerType.SLASH.name || it.triggerType == CommandTriggerType.BOTH.name)
-        }.take(100)
+        }
+            .mapNotNull { cmd ->
+                val safeName = EncryptedTokenVault.sanitizeDiscordCommandName(cmd.name)
+                if (safeName.isEmpty()) null else safeName to cmd
+            }
+            .sortedBy { (_, cmd) -> cmd.isBuiltIn }
+            .distinctBy { (safeName, _) -> safeName }
+            .take(100)
         val payload = JSONArray()
-        for (cmd in slashCommands) {
-            val safeName = EncryptedTokenVault.sanitizeDiscordCommandName(cmd.name)
-            if (safeName.isEmpty()) continue
+        for ((safeName, cmd) in slashCommands) {
             val obj = JSONObject().apply {
                 put("name", safeName)
                 put("description", cmd.description.ifBlank { "Bot command" }.take(100))

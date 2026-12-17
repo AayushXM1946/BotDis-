@@ -610,10 +610,14 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
             val commands = repo.getEnabledCommands(botId)
+            val eligibleCount = commands.count {
+                it.enabled && (it.triggerType == "SLASH" || it.triggerType == "BOTH")
+            }
             when (val res = restClient.registerGlobalSlashCommands(token, cred.applicationId, commands)) {
                 is DiscordApiResult.Success -> {
-                    repo.logActivity(botId, "INFO", "DISCORD_API", "Registered ${res.data} slash command(s) globally on Discord.")
-                    emitBanner("Registered ${res.data} slash command(s) with Discord API v10!")
+                    val limitNote = if (eligibleCount > 100) " (Discord global cap is 100; custom commands prioritized)" else ""
+                    repo.logActivity(botId, "INFO", "DISCORD_API", "Registered ${res.data} slash command(s) globally on Discord$limitNote.")
+                    emitBanner("Registered ${res.data} slash command(s) with Discord API v10!$limitNote")
                 }
                 is DiscordApiResult.Failure -> {
                     repo.logActivity(botId, "ERROR", "DISCORD_API", "Slash command sync failed: ${res.message}")
@@ -1379,6 +1383,8 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 val bp = aiService.extractDeployableBlueprint(clean, sb.toString())
                 _aiBlueprint.value = bp
                 _aiGeneratedCode.value = bp.jsCode
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _aiErrorMessage.value = e.message ?: "Gemini AI generation failed. Check network or Firebase AI Logic status."
             }
@@ -1400,6 +1406,8 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 _aiGeneratedCode.value = fixed
                 _aiBlueprint.value = _aiBlueprint.value?.copy(jsCode = fixed)
                 emitBanner("Gemini AI reviewed & fixed your discord.js code!")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _aiErrorMessage.value = e.message ?: "AI Fix failed."
             }

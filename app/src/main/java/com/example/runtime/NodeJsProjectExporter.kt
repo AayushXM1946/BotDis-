@@ -215,6 +215,7 @@ HOSTING_REGION=us-east
                     put("logMessageEdits", logging.logMessageEdits)
                     put("logMessageDeletes", logging.logMessageDeletes)
                     put("logVoiceActivity", logging.logVoiceActivity)
+                    put("serverRulesText", logging.serverRulesText)
                 })
             }
             if (music != null) {
@@ -290,18 +291,68 @@ client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
   const cmd = config.commands.find((c) => c.name === interaction.commandName);
   if (!cmd) return;
-  if (cmd.name === 'ping') {
-    return interaction.reply({ content: `Pong! WebSocket ping: ${'$'}{client.ws.ping}ms` });
+  const accent = cmd.embedColorHex || config.embedColorHex || '#00FFFF';
+  const footer = { text: config.embedFooterText || 'Made by ReXTer' };
+  const makeEmbed = (title, description) => new EmbedBuilder()
+    .setTitle(title)
+    .setDescription(description)
+    .setColor(accent)
+    .setFooter(footer);
+
+  switch (cmd.name) {
+    case 'ping':
+      return interaction.reply({ embeds: [makeEmbed('Pong! Bot Online', `WebSocket Ping: **${'$'}{client.ws.ping}ms**`)] });
+    case 'uptime': {
+      const sec = Math.floor(process.uptime());
+      const label = `${'$'}{Math.floor(sec / 3600)}h ${'$'}{Math.floor((sec % 3600) / 60)}m ${'$'}{sec % 60}s`;
+      return interaction.reply({ embeds: [makeEmbed('Live Uptime', `**Online For:** ${'$'}{label}\n**Ping:** ${'$'}{client.ws.ping}ms`)] });
+    }
+    case 'help': {
+      const list = config.commands.slice(0, 25).map((c) => `• \`/${'$'}{c.name}\` — ${'$'}{c.description}`).join('\n');
+      return interaction.reply({ embeds: [makeEmbed(`${'$'}{config.name} — Commands`, list || 'No commands enabled.')] });
+    }
+    case 'rules': {
+      const rules = (config.logging?.serverRulesText || '').trim() || '1. Be respectful.\n2. No spam or unauthorized links.\n3. Follow Discord Community Guidelines.';
+      return interaction.reply({ embeds: [makeEmbed(`📜 ${'$'}{interaction.guild?.name || config.name} — Server Rules`, rules)] });
+    }
+    case 'membercount':
+    case 'serverstats':
+    case 'serverinfo': {
+      const g = interaction.guild;
+      const members = g?.memberCount ?? 'Unavailable';
+      const channels = g?.channels?.cache?.size ?? 0;
+      const roles = g?.roles?.cache?.size ?? 0;
+      return interaction.reply({
+        embeds: [makeEmbed(
+          `👥 ${'$'}{g?.name || 'Discord Server'} — Live Statistics`,
+          `**Total Members:** ${'$'}{members}\n**Channels:** ${'$'}{channels}\n**Roles:** ${'$'}{roles}`
+        )]
+      });
+    }
+    case 'userinfo': {
+      const user = interaction.options.getUser('target') || interaction.user;
+      return interaction.reply({ embeds: [makeEmbed(`User Info — ${'$'}{user.username}`, `**User ID:** \`${'$'}{user.id}\`\n**Mention:** <@${'$'}{user.id}>`)] });
+    }
+    case 'avatar': {
+      const user = interaction.options.getUser('target') || interaction.user;
+      const embed = makeEmbed(`${'$'}{user.username}'s Avatar`, `[Open Avatar](${'$'}{user.displayAvatarURL({ size: 512 })})`)
+        .setImage(user.displayAvatarURL({ size: 512 }));
+      return interaction.reply({ embeds: [embed] });
+    }
+    case 'coinflip':
+      return interaction.reply({ embeds: [makeEmbed('🪙 Coin Flip', `Landed on **${'$'}{Math.random() < 0.5 ? 'HEADS' : 'TAILS'}**!`)] });
+    case 'dice': {
+      const sides = interaction.options.getInteger('sides') || 6;
+      const roll = Math.floor(Math.random() * Math.max(2, Math.min(100, sides))) + 1;
+      return interaction.reply({ embeds: [makeEmbed(`🎲 Dice Roll (d${'$'}{sides})`, `Rolled **${'$'}{roll}**!`)] });
+    }
+    default: {
+      if (cmd.responseType === 'EMBED') {
+        return interaction.reply({ embeds: [makeEmbed(cmd.embedTitle || `/${'$'}{cmd.name}`, cmd.responseBody || cmd.description)] });
+      }
+      return interaction.reply({ content: cmd.responseBody || 'Executed.' });
+    }
   }
-  if (cmd.responseType === 'EMBED') {
-    const embed = new EmbedBuilder()
-      .setTitle(cmd.embedTitle || `/${'$'}{cmd.name}`)
-      .setDescription(cmd.responseBody || cmd.description)
-      .setColor(cmd.embedColorHex || config.embedColorHex || '#00FFFF')
-      .setFooter({ text: config.embedFooterText || 'Made by ReXTer' });
-    return interaction.reply({ embeds: [embed] });
-  }
-  return interaction.reply({ content: cmd.responseBody || 'Executed.' });
 });
 
 client.on('guildMemberAdd', async (member) => {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -112,7 +113,7 @@ private enum class StudioNavRoot(
 ) {
     HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
     BOT("bot", "Bot", Icons.Rounded.SmartToy, Icons.Outlined.SmartToy),
-    COMMANDS("commands", "Commands", Icons.Rounded.Terminal, Icons.Outlined.Terminal),
+    COMMANDS("commands", "Cmds", Icons.Rounded.Terminal, Icons.Outlined.Terminal),
     MODULES("modules", "Modules", Icons.Rounded.Apps, Icons.Outlined.Apps),
     SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
@@ -367,30 +368,33 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                     }
                                 },
                                 title = {
-                                    Box {
-                                        TextButton(
-                                            onClick = { if (bots.isNotEmpty()) showBotSwitcher = true },
-                                            modifier = Modifier.testTag("top_bot_switcher")
-                                        ) {
-                                            Text(
-                                                text = topTitle,
-                                                style = MaterialTheme.typography.titleLarge,
-                                                color = MaterialTheme.colorScheme.onBackground,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (bots.size > 1 && activeModuleSection == null && activeUtilityView == null) {
-                                                Icon(
-                                                    Icons.Rounded.KeyboardArrowDown,
-                                                    contentDescription = "Switch active bot",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    if (activeModuleSection == null && activeUtilityView == null) {
+                                        Box {
+                                            TextButton(
+                                                onClick = { if (bots.isNotEmpty()) showBotSwitcher = true },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                                modifier = Modifier.testTag("top_bot_switcher")
+                                            ) {
+                                                Text(
+                                                    text = topTitle,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onBackground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
+                                                if (bots.size > 1) {
+                                                    Icon(
+                                                        Icons.Rounded.KeyboardArrowDown,
+                                                        contentDescription = "Switch active bot",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
-                                        }
-                                        DropdownMenu(
-                                            expanded = showBotSwitcher,
-                                            onDismissRequest = { showBotSwitcher = false }
-                                        ) {
+                                            DropdownMenu(
+                                                expanded = showBotSwitcher,
+                                                onDismissRequest = { showBotSwitcher = false }
+                                            ) {
                                             bots.forEach { b ->
                                                 DropdownMenuItem(
                                                     text = { Text(b.name) },
@@ -407,8 +411,18 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                                     isWizardCreatingNew = true
                                                     isWizardOpen = true
                                                 }
-                                            )
+                                                )
+                                            }
                                         }
+                                    } else {
+                                        Text(
+                                            text = topTitle,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 },
                                 actions = {
@@ -459,7 +473,14 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                                 contentDescription = tab.label
                                             )
                                         },
-                                        label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        label = {
+                                            Text(
+                                                text = tab.label,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
                                         modifier = Modifier.testTag("nav_${tab.route}")
                                     )
                                 }
@@ -491,7 +512,14 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                                 contentDescription = tab.label
                                             )
                                         },
-                                        label = { Text(tab.label) },
+                                        label = {
+                                            Text(
+                                                text = tab.label,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
                                         modifier = Modifier.testTag("rail_${tab.route}")
                                     )
                                 }

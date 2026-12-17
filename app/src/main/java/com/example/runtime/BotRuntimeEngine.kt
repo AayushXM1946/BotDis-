@@ -329,6 +329,68 @@ class BotRuntimeEngine(
                 )
                 startScheduledAutomationLoop(latestBot, rawToken, session)
             }
+            "GUILD_CREATE" -> {
+                val guildId = d.optString("id", "")
+                if (guildId.isNotBlank()) {
+                    val guildName = d.optString("name", "Discord Server")
+                    val memberCount = d.optInt("member_count", 0)
+                        .takeIf { it > 0 } ?: d.optInt("approximate_member_count", 0)
+                    val iconHash = d.optString("icon", "")
+                    val iconUrl = if (iconHash.isNotEmpty()) {
+                        "https://cdn.discordapp.com/icons/$guildId/$iconHash.png?size=128"
+                    } else null
+                    val channelsArr = d.optJSONArray("channels")
+                    val channels = buildList {
+                        if (channelsArr != null) {
+                            for (i in 0 until channelsArr.length()) {
+                                val ch = channelsArr.optJSONObject(i) ?: continue
+                                val type = ch.optInt("type", -1)
+                                if (type == 0 || type == 5) {
+                                    add(
+                                        com.example.data.model.DiscordChannelSummary(
+                                            id = ch.optString("id"),
+                                            name = ch.optString("name", "channel"),
+                                            type = type
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val rolesArr = d.optJSONArray("roles")
+                    val roles = buildList {
+                        if (rolesArr != null) {
+                            for (i in 0 until rolesArr.length()) {
+                                val r = rolesArr.optJSONObject(i) ?: continue
+                                val rName = r.optString("name", "")
+                                if (rName != "@everyone" && rName.isNotBlank()) {
+                                    add(
+                                        com.example.data.model.DiscordRoleSummary(
+                                            id = r.optString("id"),
+                                            name = rName,
+                                            colorInt = r.optInt("color", 0)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val existing = repository.getServer(bot.id, guildId)
+                    val updatedServer = (existing ?: com.example.data.local.DiscordServerEntity(
+                        botId = bot.id,
+                        guildId = guildId,
+                        name = guildName
+                    )).copy(
+                        name = guildName,
+                        iconUrl = iconUrl ?: existing?.iconUrl,
+                        memberCount = if (memberCount > 0) memberCount else (existing?.memberCount ?: 0),
+                        channelsJson = if (channels.isNotEmpty()) com.example.data.model.StudioJson.encodeChannels(channels) else (existing?.channelsJson ?: "[]"),
+                        rolesJson = if (roles.isNotEmpty()) com.example.data.model.StudioJson.encodeRoles(roles) else (existing?.rolesJson ?: "[]"),
+                        lastSyncedAt = System.currentTimeMillis()
+                    )
+                    repository.updateServer(updatedServer)
+                }
+            }
             "INTERACTION_CREATE" -> {
                 processor.handleInteractionCreate(latestBot, rawToken, d, currentPing, session.startedAtMs)
             }

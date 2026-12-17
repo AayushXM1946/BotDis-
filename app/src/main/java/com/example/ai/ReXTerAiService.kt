@@ -1,18 +1,26 @@
 package com.example.ai
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.GenerationConfig
+import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
@@ -46,37 +54,116 @@ sealed interface AiImageResult {
  * Discord slash AI commands (/ai, /ai-story, /ai-meme, /ai-quiz, /ai-code, /ai-translate),
  * and /imagine image generation with zero API keys stored in client code.
  */
-class ReXTerAiService {
+class ReXTerAiService(private val appContext: Context) {
 
     companion object {
+        private const val TAG = "ReXTerAiService"
         private const val PRIMARY_MODEL = "gemini-4-hydrogen"
         private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
         private const val IMAGE_MODEL = "gemini-nano-banana-2.1"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val IMAGE_TIMEOUT_MS = 60_000L
+
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
+        )
     }
 
-    private val primaryModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL,
+    private fun ensureFirebaseReady() {
+        if (FirebaseApp.getApps(appContext).isEmpty()) {
+            val initialized = runCatching { FirebaseApp.initializeApp(appContext) }.getOrNull()
+            if (initialized == null && FirebaseApp.getApps(appContext).isEmpty()) {
+                Log.e(TAG, "FirebaseApp.initializeApp returned null — google_app_id missing from APK resources.")
+                throw IllegalStateException(
+                    "Firebase configuration is missing from this APK build. Rebuild the APK cleanly from AI Studio (with app/google-services.json included) and reinstall."
+                )
+            }
+        }
+    }
+
+    private fun createTextModel(modelName: String, level: ThinkingLevel): GenerativeModel {
+        ensureFirebaseReady()
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
             }
         )
     }
 
+    private val primaryModel by lazy {
+        createTextModel(PRIMARY_MODEL, ThinkingLevel.LOW)
+    }
+
     private val fallbackModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+        createTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+    }
+
+    private val blueprintSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "botStyle" to Schema.enumeration(
+                    values = listOf("GAMING", "MUSIC", "STUDY", "COMMUNITY", "FUN", "MODERATION", "ALL_IN_ONE"),
+                    description = "Best matching ReXTer bot style"
+                ),
+                "embedColorHex" to Schema.string(description = "Hex accent color such as #00FFFF"),
+                "previewTitle" to Schema.string(description = "Short Discord embed title for the bot"),
+                "previewBody" to Schema.string(description = "Concise preview showing how this bot responds in Discord"),
+                "commands" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "name" to Schema.string(description = "Lowercase Discord slash command name"),
+                            "description" to Schema.string(description = "Short command description"),
+                            "category" to Schema.enumeration(
+                                values = listOf("General", "Fun", "Games", "Music", "Moderation", "Economy", "Levels", "Utility", "AI", "Setup"),
+                                description = "Command category"
+                            ),
+                            "responseBody" to Schema.string(description = "Reply template supporting {user} placeholder")
+                        )
+                    ),
+                    description = "Suggested slash commands to deploy"
+                )
+            )
+        )
+    }
+
+    private fun blueprintConfig(level: ThinkingLevel): GenerationConfig = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = blueprintSchema
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig { thinkingLevel = level }
+    }
+
+    private val primaryBlueprintModel by lazy {
+        ensureFirebaseReady()
+        Firebase.ai.generativeModel(
+            modelName = PRIMARY_MODEL,
+            generationConfig = blueprintConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackBlueprintModel by lazy {
+        ensureFirebaseReady()
+        Firebase.ai.generativeModel(
             modelName = FALLBACK_MODEL,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
-            }
+            generationConfig = blueprintConfig(ThinkingLevel.MINIMAL)
         )
     }
 
     private val imageModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+        ensureFirebaseReady()
+        Firebase.ai.generativeModel(
             modelName = IMAGE_MODEL,
             generationConfig = generationConfig {
                 responseModalities = listOf(ResponseModality.TEXT, ResponseModality.IMAGE)
@@ -89,39 +176,54 @@ class ReXTerAiService {
             return true
         }
         if (error is ServerException) {
-            val msg = error.message.orEmpty()
-            return msg.contains("429") || msg.contains("503") || msg.contains("504") ||
-                msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-                msg.contains("UNAVAILABLE", ignoreCase = true)
+            val msg = error.message.orEmpty().lowercase()
+            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in msg }
         }
         return false
     }
 
-    private suspend fun generateTextWithFailover(prompt: String): String {
-        return try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                primaryModel.generateContent(prompt).text.orEmpty()
-            }
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel = primaryModel,
+        fallback: GenerativeModel = fallbackModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        ensureFirebaseReady()
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary Gemini model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException) {
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    fallbackModel.generateContent(prompt).text.orEmpty()
-                }
-            } else {
-                throw e
-            }
+            throw e
         } catch (e: Exception) {
-            if (isTransientFailoverEligible(e)) {
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    fallbackModel.generateContent(prompt).text.orEmpty()
-                }
-            } else {
+            if (!isTransientFailoverEligible(e)) {
+                Log.e(TAG, "Non-transient Gemini error", e)
                 throw e
             }
+            Log.w(TAG, "Primary Gemini model hit transient error; falling back", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    private suspend fun generateTextWithFailover(prompt: String): String {
+        return runWithFallback { model ->
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val piece = chunk.text
+                if (!piece.isNullOrEmpty()) {
+                    sb.append(piece)
+                }
+            }
+            sb.toString()
         }
     }
 
     fun streamBotCode(userPrompt: String): Flow<String> = flow {
+        ensureFirebaseReady()
         val fullPrompt = """
 You are ReXTer AI, a senior discord.js v14 engineer.
 Write complete, clean, runnable Node.js discord.js v14 JavaScript code for this user request:
@@ -139,33 +241,39 @@ Requirements:
         try {
             withTimeout(PRIMARY_TIMEOUT_MS) {
                 primaryModel.generateContentStream(fullPrompt).collect { chunk ->
-                    val piece = chunk.text.orEmpty()
-                    if (piece.isNotEmpty()) {
+                    val piece = chunk.text
+                    if (!piece.isNullOrEmpty()) {
                         receivedAny = true
                         emit(piece)
                     }
                 }
             }
-        } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException && !receivedAny) {
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (!receivedAny) {
+                Log.w(TAG, "Primary stream timed out; falling back to $FALLBACK_MODEL", e)
                 withTimeout(FALLBACK_TIMEOUT_MS) {
                     fallbackModel.generateContentStream(fullPrompt).collect { chunk ->
-                        val piece = chunk.text.orEmpty()
-                        if (piece.isNotEmpty()) emit(piece)
-                    }
-                }
-            } else if (e !is TimeoutCancellationException) {
-                throw e
-            }
-        } catch (e: Exception) {
-            if (!receivedAny && isTransientFailoverEligible(e)) {
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    fallbackModel.generateContentStream(fullPrompt).collect { chunk ->
-                        val piece = chunk.text.orEmpty()
-                        if (piece.isNotEmpty()) emit(piece)
+                        val piece = chunk.text
+                        if (!piece.isNullOrEmpty()) emit(piece)
                     }
                 }
             } else {
+                throw e
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!receivedAny && isTransientFailoverEligible(e)) {
+                Log.w(TAG, "Primary stream hit transient error; falling back to $FALLBACK_MODEL", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    fallbackModel.generateContentStream(fullPrompt).collect { chunk ->
+                        val piece = chunk.text
+                        if (!piece.isNullOrEmpty()) emit(piece)
+                    }
+                }
+            } else {
+                Log.e(TAG, "streamBotCode failed", e)
                 throw e
             }
         }
@@ -174,36 +282,25 @@ Requirements:
     suspend fun extractDeployableBlueprint(userPrompt: String, generatedJs: String): AiGeneratedBotBlueprint {
         val cleanJs = stripCodeFences(generatedJs)
         val extractPrompt = """
-Analyze this Discord bot prompt and discord.js v14 code, and return ONLY a raw JSON object (no markdown):
+Analyze this Discord bot prompt and discord.js v14 code, and populate the JSON blueprint:
 Prompt: "$userPrompt"
 Code snippet:
 ${cleanJs.take(2500)}
-
-JSON schema:
-{
-  "botStyle": "ONE OF: GAMING, MUSIC, STUDY, COMMUNITY, FUN, MODERATION, ALL_IN_ONE",
-  "embedColorHex": "#00FFFF",
-  "previewTitle": "Short Discord embed title for the bot",
-  "previewBody": "2-line preview showing how this bot responds in Discord",
-  "commands": [
-    {
-      "name": "lowercase_command_name",
-      "description": "Short command description",
-      "category": "ONE OF: General, Fun, Games, Music, Moderation, Economy, Levels, Utility, AI, Setup",
-      "responseBody": "Clean reply template with {user} placeholder"
-    }
-  ]
-}
         """.trimIndent()
 
-        val rawJson = generateTextWithFailover(extractPrompt)
-        val parsed = runCatching {
-            val start = rawJson.indexOf('{')
-            val end = rawJson.lastIndexOf('}')
-            val slice = if (start >= 0 && end > start) rawJson.substring(start, end + 1) else rawJson
-            JSONObject(slice)
-        }.getOrNull()
+        val rawJson = runWithFallback(
+            primary = primaryBlueprintModel,
+            fallback = fallbackBlueprintModel
+        ) { model ->
+            val sb = StringBuilder()
+            model.generateContentStream(extractPrompt).collect { chunk ->
+                val piece = chunk.text
+                if (!piece.isNullOrEmpty()) sb.append(piece)
+            }
+            sb.toString()
+        }
 
+        val parsed = runCatching { JSONObject(rawJson) }.getOrNull()
         val cmds = mutableListOf<AiCommandDraft>()
         val arr: JSONArray? = parsed?.optJSONArray("commands")
         if (arr != null) {
@@ -262,6 +359,7 @@ Return ONLY the fixed valid JavaScript code without markdown fences.
     suspend fun generateImagineImage(prompt: String): AiImageResult {
         val cleanPrompt = prompt.trim().ifBlank { "futuristic cyber T-Rex neon logo" }
         return try {
+            ensureFirebaseReady()
             val response = withTimeout(IMAGE_TIMEOUT_MS) {
                 imageModel.generateContent("Generate a high-quality digital illustration: $cleanPrompt")
             }
@@ -269,7 +367,7 @@ Return ONLY the fixed valid JavaScript code without markdown fences.
                 ?.content
                 ?.parts
                 ?.firstNotNullOfOrNull { part ->
-                    (part as? com.google.firebase.ai.type.ImagePart)?.image
+                    (part as? ImagePart)?.image
                 }
             if (bitmap == null) {
                 AiImageResult.Error("Image model completed without returning image bytes. Try a different prompt.")
@@ -278,13 +376,12 @@ Return ONLY the fixed valid JavaScript code without markdown fences.
                 bitmap.compress(Bitmap.CompressFormat.PNG, 92, out)
                 AiImageResult.Success(out.toByteArray(), IMAGE_MODEL)
             }
+        } catch (e: TimeoutCancellationException) {
+            AiImageResult.Error("Image generation timed out after 60s. Please retry.")
         } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException) {
-                AiImageResult.Error("Image generation timed out after 60s. Please retry.")
-            } else {
-                throw e
-            }
+            throw e
         } catch (e: Exception) {
+            Log.e(TAG, "Image generation failed", e)
             AiImageResult.Error(e.message ?: "Image generation failed.")
         }
     }

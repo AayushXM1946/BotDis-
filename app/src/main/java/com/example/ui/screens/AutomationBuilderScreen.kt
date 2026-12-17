@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -63,6 +64,7 @@ fun AutomationBuilderScreen(
     var showEditor by remember { mutableStateOf(false) }
 
     if (showEditor) {
+        BackHandler { showEditor = false; editing = null }
         AutomationEditorView(
             bot = bot,
             servers = servers,

@@ -9,18 +9,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,6 +74,7 @@ private val AI_EXAMPLE_PROMPTS = listOf(
     "Economy & Mini-Games" to "Make a fun gaming bot with /daily, /balance, /work, /slots, /rps, and /trivia with coin rewards."
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiBuilderScreen(
     activeBot: BotProjectEntity?,
@@ -102,15 +104,14 @@ fun AiBuilderScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 132.dp)
                     .clip(MaterialTheme.shapes.large)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_rexter_hero_1797491900079),
                     contentDescription = "ReXTer AI Bot Builder banner",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(132.dp)
+                    modifier = Modifier.matchParentSize()
                 )
                 Box(
                     modifier = Modifier
@@ -155,8 +156,11 @@ fun AiBuilderScreen(
                     subtitle = "Pick a starter idea or write your own bot behavior."
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(AI_EXAMPLE_PROMPTS) { (chipLabel, fullPrompt) ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AI_EXAMPLE_PROMPTS.forEach { (chipLabel, fullPrompt) ->
                         AssistChip(
                             onClick = { onPromptChange(fullPrompt) },
                             label = { Text(chipLabel) }
@@ -352,8 +356,11 @@ fun AiBuilderScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(blueprint.suggestedCommands) { cmd ->
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            blueprint.suggestedCommands.forEach { cmd ->
                                 CodePill("/${cmd.name} • ${cmd.category}")
                             }
                         }

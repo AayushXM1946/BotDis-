@@ -270,9 +270,10 @@ class CommandAndAutomationProcessor(
         // 2. Prefix Commands (matching name or aliases)
         val activePrefix = server?.prefixOverride?.takeIf { it.isNotBlank() } ?: bot.commandPrefix
         if (activePrefix.isNotEmpty() && content.startsWith(activePrefix)) {
-            val parts = content.removePrefix(activePrefix).trim().split(Regex("\\s+"))
+            val trimmedAfterPrefix = content.removePrefix(activePrefix).trim()
+            val parts = trimmedAfterPrefix.split(Regex("\\s+"))
             val cmdName = parts.firstOrNull()?.lowercase().orEmpty()
-            val argText = content.removePrefix(activePrefix).trim().removePrefix(cmdName).trim()
+            val argText = trimmedAfterPrefix.drop(cmdName.length).trim()
             val commands = repository.getEnabledCommands(bot.id)
             val eligible = commands.filter {
                 it.triggerType == CommandTriggerType.PREFIX.name || it.triggerType == CommandTriggerType.BOTH.name
@@ -556,7 +557,7 @@ class CommandAndAutomationProcessor(
         )
         if (advOutcome != null) return advOutcome
 
-        val result: DiscordApiResult<Unit> = when (cmd.name.lowercase()) {
+        val result: DiscordApiResult<Unit> = when (cmd.name.trim().lowercase()) {
             "ping" -> {
                 val embed = JSONObject().apply {
                     put("title", "Pong! Bot Online")
@@ -588,13 +589,37 @@ class CommandAndAutomationProcessor(
                 replyHandler(null, embed, null, false)
             }
             "serverinfo" -> {
-                val server = if (guildId.isNotEmpty()) repository.getServer(bot.id, guildId) else null
+                var server = if (guildId.isNotEmpty()) repository.getServer(bot.id, guildId) else null
+                val live = if (guildId.isNotEmpty() && (server == null || server.memberCount <= 0)) {
+                    restClient.fetchGuildLiveDetails(rawToken, guildId)
+                } else null
+                if (live != null) {
+                    val refreshed = (server ?: com.example.data.local.DiscordServerEntity(
+                        botId = bot.id,
+                        guildId = guildId,
+                        name = live.name
+                    )).copy(
+                        name = live.name,
+                        iconUrl = live.iconUrl ?: server?.iconUrl,
+                        memberCount = if (live.memberCount > 0) live.memberCount else (server?.memberCount ?: 0),
+                        channelsJson = if (live.channels.isNotEmpty()) StudioJson.encodeChannels(live.channels) else (server?.channelsJson ?: "[]"),
+                        rolesJson = if (live.roles.isNotEmpty()) StudioJson.encodeRoles(live.roles) else (server?.rolesJson ?: "[]"),
+                        lastSyncedAt = System.currentTimeMillis()
+                    )
+                    repository.updateServer(refreshed)
+                    server = refreshed
+                }
                 val channelsCount = server?.let { StudioJson.decodeChannels(it.channelsJson).size } ?: 0
                 val rolesCount = server?.let { StudioJson.decodeRoles(it.rolesJson).size } ?: 0
+                val memberText = server?.memberCount?.takeIf { it > 0 }?.toString() ?: "Live"
                 val embed = JSONObject().apply {
                     put("title", server?.name ?: "Discord Server Info")
-                    put("description", "**Server ID:** `$guildId`\n**Members:** ${server?.memberCount ?: "Live"}\n**Text Channels:** $channelsCount\n**Roles:** $rolesCount")
-                    put("color", 0x5865F2)
+                    put("description", "**Server ID:** `$guildId`\n**Members:** $memberText\n**Text Channels:** $channelsCount\n**Roles:** $rolesCount")
+                    if (!server?.iconUrl.isNullOrBlank()) {
+                        put("thumbnail", JSONObject().put("url", server?.iconUrl))
+                    }
+                    put("color", DiscordRestClient.parseHexColorInt(bot.embedColorHex.ifBlank { "#00FFFF" }))
+                    put("footer", JSONObject().put("text", bot.embedFooterText.ifBlank { "Made by ReXTer" }))
                 }
                 replyHandler(null, embed, null, false)
             }

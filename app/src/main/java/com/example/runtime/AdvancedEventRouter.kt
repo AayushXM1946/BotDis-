@@ -35,6 +35,7 @@ class AdvancedEventRouter(
     val musicEngine: LegalMusicPlayerEngine
 ) {
     private val autoresponderCooldowns = ConcurrentHashMap<String, Long>()
+    private val stickyCooldowns = ConcurrentHashMap<String, Long>()
     private val rexterCommandHandlers = ReXTerCommandHandlers(baseRepo, advRepo, rexterRepo, aiService, restClient)
 
     suspend fun isBlocked(guildId: String, userId: String): Boolean =
@@ -81,21 +82,26 @@ class AdvancedEventRouter(
             processAutoresponders(bot, rawToken, guildId, channelId, messageId, userId, username, memberRoleIds, content)
         }
 
-        // Sticky Message re-post
+        // Sticky Message re-post (debounced per channel to avoid HTTP 429 during rapid chat bursts)
         val sticky = rexterRepo.getStickyMessage(bot.id, channelId)
         if (sticky != null) {
-            sticky.lastMessageId?.takeIf { it.isNotBlank() }?.let { prevId ->
-                restClient.deleteMessage(rawToken, channelId, prevId)
-            }
-            val stickyEmbed = JSONObject().apply {
-                put("title", "📌 ${sticky.title.ifBlank { "Sticky Note" }}")
-                put("description", sticky.content)
-                put("color", DiscordRestClient.parseHexColorInt(bot.embedColorHex))
-                put("footer", JSONObject().put("text", bot.embedFooterText.ifBlank { "Made by ReXTer" }))
-            }
-            val posted = restClient.sendChannelMessage(rawToken, channelId, embed = stickyEmbed)
-            if (posted is DiscordApiResult.Success && posted.data.isNotBlank()) {
-                rexterRepo.saveStickyMessage(sticky.copy(lastMessageId = posted.data))
+            val now = System.currentTimeMillis()
+            val lastPosted = stickyCooldowns[channelId] ?: 0L
+            if (now - lastPosted >= 4_000L) {
+                stickyCooldowns[channelId] = now
+                sticky.lastMessageId?.takeIf { it.isNotBlank() }?.let { prevId ->
+                    restClient.deleteMessage(rawToken, channelId, prevId)
+                }
+                val stickyEmbed = JSONObject().apply {
+                    put("title", "📌 ${sticky.title.ifBlank { "Sticky Note" }}")
+                    put("description", sticky.content)
+                    put("color", DiscordRestClient.parseHexColorInt(bot.embedColorHex))
+                    put("footer", JSONObject().put("text", bot.embedFooterText.ifBlank { "Made by ReXTer" }))
+                }
+                val posted = restClient.sendChannelMessage(rawToken, channelId, embed = stickyEmbed)
+                if (posted is DiscordApiResult.Success && posted.data.isNotBlank()) {
+                    rexterRepo.saveStickyMessage(sticky.copy(lastMessageId = posted.data))
+                }
             }
         }
     }
@@ -472,7 +478,9 @@ class AdvancedEventRouter(
         )
         if (rexHandled != null) return rexHandled
 
-        val name = cmd.name.lowercase()
+        val name = cmd.name.trim().lowercase()
+        val botAccentColor = DiscordRestClient.parseHexColorInt(bot.embedColorHex.ifBlank { "#00FFFF" })
+        val footerText = bot.embedFooterText.ifBlank { "Made by ReXTer" }
         val res: DiscordApiResult<Unit> = when (name) {
             "banner" -> {
                 val targetId = options["target"]?.ifBlank { invokerId } ?: invokerId
@@ -490,23 +498,25 @@ class AdvancedEventRouter(
             }
             "roleinfo" -> {
                 val roleId = options["role"].orEmpty()
-                val srv = baseRepo.getServer(bot.id, guildId)
+                val (srv, _) = resolveLiveServer(bot.id, rawToken, guildId)
                 val role = srv?.let { StudioJson.decodeRoles(it.rolesJson).firstOrNull { r -> r.id == roleId } }
                 val embed = JSONObject().apply {
                     put("title", "Role Info — ${role?.name ?: roleId}")
                     put("description", "**Role ID:** `$roleId`\n**Mention:** <@&$roleId>\n**Color Int:** `#${Integer.toHexString(role?.colorInt ?: 0)}`")
-                    put("color", role?.colorInt?.takeIf { it > 0 } ?: 0x5865F2)
+                    put("color", role?.colorInt?.takeIf { it > 0 } ?: botAccentColor)
+                    put("footer", JSONObject().put("text", footerText))
                 }
                 replyHandler(null, embed, null, false)
             }
             "channelinfo" -> {
                 val targetCh = options["channel"]?.ifBlank { channelId } ?: channelId
-                val srv = baseRepo.getServer(bot.id, guildId)
+                val (srv, _) = resolveLiveServer(bot.id, rawToken, guildId)
                 val ch = srv?.let { StudioJson.decodeChannels(it.channelsJson).firstOrNull { c -> c.id == targetCh } }
                 val embed = JSONObject().apply {
                     put("title", "Channel Info — #${ch?.name ?: targetCh}")
                     put("description", "**Channel ID:** `$targetCh`\n**Mention:** <#$targetCh>\n**Type:** ${if (ch?.type == 5) "Announcement" else "Text Channel"}")
-                    put("color", 0x5865F2)
+                    put("color", botAccentColor)
+                    put("footer", JSONObject().put("text", footerText))
                 }
                 replyHandler(null, embed, null, false)
             }
@@ -517,18 +527,36 @@ class AdvancedEventRouter(
                 val embed = JSONObject().apply {
                     put("title", "${bot.name} — Bot Info")
                     put("description", "**Servers:** $srvCount\n**Enabled Commands:** $cmdCount\n**Gateway Ping:** ${gatewayLatencyMs}ms\n**Uptime:** ${uptimeSec / 3600}h ${(uptimeSec % 3600) / 60}m")
-                    put("color", 0x5865F2)
+                    put("color", botAccentColor)
+                    put("footer", JSONObject().put("text", footerText))
                 }
                 replyHandler(null, embed, null, false)
             }
             "serverstats", "membercount" -> {
-                val srv = baseRepo.getServer(bot.id, guildId)
-                val chCount = srv?.let { StudioJson.decodeChannels(it.channelsJson).size } ?: 0
-                val roleCount = srv?.let { StudioJson.decodeRoles(it.rolesJson).size } ?: 0
+                val (srv, live) = resolveLiveServer(bot.id, rawToken, guildId)
+                val serverTitle = srv?.name?.takeIf { it.isNotBlank() } ?: "Discord Server"
+                val memberCount = live?.memberCount?.takeIf { it > 0 } ?: srv?.memberCount?.takeIf { it > 0 }
+                val onlineCount = live?.onlineCount?.takeIf { it > 0 }
+                val chCount = srv?.let { StudioJson.decodeChannels(it.channelsJson).size } ?: live?.channels?.size ?: 0
+                val roleCount = srv?.let { StudioJson.decodeRoles(it.rolesJson).size } ?: live?.roles?.size ?: 0
+                val desc = buildString {
+                    append("**Total Members:** ${memberCount ?: "Unavailable"}\n")
+                    if (onlineCount != null) {
+                        append("**Online Now:** $onlineCount\n")
+                    }
+                    if (name == "serverstats" || chCount > 0 || roleCount > 0) {
+                        append("**Text Channels:** $chCount\n")
+                        append("**Roles:** $roleCount")
+                    }
+                }.trim()
                 val embed = JSONObject().apply {
-                    put("title", "${srv?.name ?: "Server"} — Live Statistics")
-                    put("description", "**Total Members:** ${srv?.memberCount ?: "Live"}\n**Text Channels:** $chCount\n**Roles:** $roleCount")
+                    put("title", if (name == "membercount") "👥 $serverTitle — Member Count" else "📊 $serverTitle — Live Statistics")
+                    put("description", desc)
+                    if (!srv?.iconUrl.isNullOrBlank()) {
+                        put("thumbnail", JSONObject().put("url", srv?.iconUrl))
+                    }
                     put("color", 0x23A55A)
+                    put("footer", JSONObject().put("text", footerText))
                 }
                 replyHandler(null, embed, null, false)
             }
@@ -691,10 +719,16 @@ class AdvancedEventRouter(
             }
             "rules" -> {
                 val logCfg = advRepo.getLoggingConfig(bot.id)
+                val (srv, _) = resolveLiveServer(bot.id, rawToken, guildId)
+                val serverLabel = srv?.name?.takeIf { it.isNotBlank() } ?: bot.name
+                val rulesBody = logCfg.serverRulesText.trim().ifBlank {
+                    "1. Be respectful to all members.\n2. No spam, scams, or unauthorized links.\n3. Follow Discord Community Guidelines."
+                }
                 val embed = JSONObject().apply {
-                    put("title", "📜 Server Rules")
-                    put("description", logCfg.serverRulesText)
-                    put("color", 0x5865F2)
+                    put("title", "📜 $serverLabel — Server Rules")
+                    put("description", rulesBody.take(4000))
+                    put("color", botAccentColor)
+                    put("footer", JSONObject().put("text", footerText))
                 }
                 replyHandler(null, embed, null, false)
             }
@@ -864,6 +898,33 @@ class AdvancedEventRouter(
             is DiscordApiResult.Success -> res.data.ifBlank { "No messages recorded in ticket." }
             is DiscordApiResult.Failure -> "Transcript unavailable: ${res.message}"
         }
+    }
+
+    private suspend fun resolveLiveServer(
+        botId: Long,
+        rawToken: String,
+        guildId: String
+    ): Pair<com.example.data.local.DiscordServerEntity?, com.example.discord.DiscordGuildLiveDetails?> {
+        if (guildId.isBlank()) return null to null
+        val cached = baseRepo.getServer(botId, guildId)
+        val live = restClient.fetchGuildLiveDetails(rawToken, guildId)
+        if (live != null) {
+            val updated = (cached ?: com.example.data.local.DiscordServerEntity(
+                botId = botId,
+                guildId = guildId,
+                name = live.name
+            )).copy(
+                name = live.name,
+                iconUrl = live.iconUrl ?: cached?.iconUrl,
+                memberCount = if (live.memberCount > 0) live.memberCount else (cached?.memberCount ?: 0),
+                channelsJson = if (live.channels.isNotEmpty()) StudioJson.encodeChannels(live.channels) else (cached?.channelsJson ?: "[]"),
+                rolesJson = if (live.roles.isNotEmpty()) StudioJson.encodeRoles(live.roles) else (cached?.rolesJson ?: "[]"),
+                lastSyncedAt = System.currentTimeMillis()
+            )
+            baseRepo.updateServer(updated)
+            return updated to live
+        }
+        return cached to null
     }
 
     private data class Quad(val enabled: Boolean, val title: String, val desc: String, val color: Int)

@@ -48,7 +48,7 @@ class ReXTerCommandHandlers(
         interactionToken: String?,
         replyHandler: suspend (String?, JSONObject?, JSONArray?, Boolean) -> DiscordApiResult<Unit>
     ): Boolean? {
-        val name = cmd.name.lowercase()
+        val name = cmd.name.trim().lowercase()
         val colorInt = DiscordRestClient.parseHexColorInt(bot.embedColorHex.ifBlank { "#00FFFF" })
         val footerText = bot.embedFooterText.ifBlank { "Made by ReXTer" }
 

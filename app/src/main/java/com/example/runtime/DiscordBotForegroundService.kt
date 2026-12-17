@@ -30,7 +30,10 @@ class DiscordBotForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        val initialNotification = buildNotification("Connecting to Discord Gateway v10...")
+        val initialNotification = buildNotification(
+            title = "ReXTer Live Runtime",
+            statusText = "Starting Discord Gateway v10 service..."
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -43,18 +46,45 @@ class DiscordBotForegroundService : Service() {
 
         val app = application as? BotStudioApplication ?: return
         serviceScope.launch {
+            var hadActiveSession = false
             app.container.runtimeEngine.runtimeStates.collectLatest { map ->
-                val onlineCount = map.values.count { it.status == RuntimeConnectionStatus.ONLINE }
+                val onlineSnapshots = map.values.filter { it.status == RuntimeConnectionStatus.ONLINE }
                 val connectingCount = map.values.count {
                     it.status == RuntimeConnectionStatus.CONNECTING || it.status == RuntimeConnectionStatus.RECONNECTING
                 }
-                val text = when {
-                    onlineCount > 0 -> "$onlineCount Discord bot${if (onlineCount == 1) "" else "s"} connected live"
-                    connectingCount > 0 -> "Connecting to Discord Gateway v10..."
-                    else -> "No active bots running"
+                if (onlineSnapshots.isNotEmpty() || connectingCount > 0) {
+                    hadActiveSession = true
+                }
+                val title: String
+                val text: String
+                when {
+                    onlineSnapshots.isNotEmpty() -> {
+                        val onlineCount = onlineSnapshots.size
+                        val primary = onlineSnapshots.first()
+                        val tag = primary.connectedAsTag?.takeIf { it.isNotBlank() }
+                        val pingSuffix = if (primary.latencyMs > 0L) " • ${primary.latencyMs}ms ping" else ""
+                        title = if (onlineCount == 1 && tag != null) {
+                            "$tag is Online"
+                        } else {
+                            "$onlineCount Discord Bot${if (onlineCount == 1) "" else "s"} Online"
+                        }
+                        text = "Connected to Discord Gateway v10$pingSuffix"
+                    }
+                    connectingCount > 0 -> {
+                        title = "ReXTer Live Runtime"
+                        text = "Connecting to Discord Gateway v10..."
+                    }
+                    !hadActiveSession -> {
+                        title = "ReXTer Live Runtime"
+                        text = "Initializing Discord Gateway v10..."
+                    }
+                    else -> {
+                        title = "ReXTer Live Runtime"
+                        text = "No active bots running"
+                    }
                 }
                 val nm = getSystemService(NotificationManager::class.java)
-                nm?.notify(NOTIFICATION_ID, buildNotification(text))
+                nm?.notify(NOTIFICATION_ID, buildNotification(title, text))
             }
         }
     }
@@ -80,15 +110,18 @@ class DiscordBotForegroundService : Service() {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.runtime_notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = getString(R.string.runtime_notification_channel_desc)
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
             }
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
     }
 
-    private fun buildNotification(statusText: String): Notification {
+    private fun buildNotification(title: String, statusText: String): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -101,18 +134,25 @@ class DiscordBotForegroundService : Service() {
             Intent(this, DiscordBotForegroundService::class.java).setAction(ACTION_STOP_ALL),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val safeTitle = title.ifBlank { "ReXTer Live Runtime" }
+        val safeBody = statusText.ifBlank { "Connected to Discord Gateway v10" }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(statusText)
+            .setSmallIcon(R.drawable.ic_notification_rexter)
+            .setColor(0xFF00B8D4.toInt())
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(safeBody))
             .setContentIntent(openIntent)
             .setOngoing(true)
-            .addAction(0, "Stop All", stopIntent)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(R.drawable.ic_notification_rexter, "Stop All", stopIntent)
             .build()
     }
 
     companion object {
-        const val CHANNEL_ID = "discord_bot_runtime_channel"
+        const val CHANNEL_ID = "discord_bot_runtime_channel_v2"
         const val NOTIFICATION_ID = 4201
         const val ACTION_STOP_ALL = "com.example.runtime.STOP_ALL"
     }

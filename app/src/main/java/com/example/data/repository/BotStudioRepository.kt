@@ -219,8 +219,15 @@ class BotStudioRepository(
     }
 
     suspend fun upsertCommand(command: BotCommandEntity): Long = withContext(Dispatchers.IO) {
-        val id = db.botCommandDao().upsert(command.copy(updatedAt = System.currentTimeMillis()))
-        logActivity(command.botId, "INFO", "COMMAND", "Saved command /${command.name}")
+        val resolved = if (command.id == 0L) {
+            val existing = db.botCommandDao().getAllByBotId(command.botId)
+                .firstOrNull { it.name.equals(command.name, ignoreCase = true) }
+            if (existing != null) command.copy(id = existing.id, isBuiltIn = existing.isBuiltIn) else command
+        } else {
+            command
+        }
+        val id = db.botCommandDao().upsert(resolved.copy(updatedAt = System.currentTimeMillis()))
+        logActivity(resolved.botId, "INFO", "COMMAND", "Saved command /${resolved.name}")
         id
     }
 
