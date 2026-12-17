@@ -66,6 +66,8 @@ fun WelcomeModerationScreen(
     onSaveWelcome: (WelcomeConfigEntity) -> Unit,
     onSaveModeration: (ModerationConfigEntity) -> Unit,
     onExecuteManualAction: (guildId: String, targetUserId: String, action: String, reason: String, timeoutMinutes: Int) -> Unit,
+    onSetSlowmode: (channelId: String, seconds: Int) -> Unit = { _, _ -> },
+    onSetChannelLocked: (guildId: String, channelId: String, locked: Boolean) -> Unit = { _, _, _ -> },
     onAddWarning: (guildId: String, targetUserId: String, username: String, reason: String) -> Unit,
     onRemoveWarning: (Long) -> Unit,
     initialMode: Int = 0 // 0 = Welcome, 1 = Auto Moderation, 2 = Moderation Desk
@@ -89,15 +91,24 @@ fun WelcomeModerationScreen(
     var antiSpam by remember(moderationConfig) { mutableStateOf(moderationConfig?.antiSpamEnabled ?: false) }
     var maxSpamCount by remember(moderationConfig) { mutableIntStateOf(moderationConfig?.maxMessagesPerFiveSeconds ?: 5) }
     var antiLink by remember(moderationConfig) { mutableStateOf(moderationConfig?.antiLinkEnabled ?: false) }
+    var antiInvite by remember(moderationConfig) { mutableStateOf(moderationConfig?.antiInviteEnabled ?: false) }
     var antiRaid by remember(moderationConfig) { mutableStateOf(moderationConfig?.antiRaidEnabled ?: false) }
     var raidThreshold by remember(moderationConfig) { mutableIntStateOf(moderationConfig?.raidJoinThresholdPerMinute ?: 10) }
     var wordFilter by remember(moderationConfig) { mutableStateOf(moderationConfig?.wordFilterEnabled ?: false) }
     var bannedWords by remember(moderationConfig) { mutableStateOf(moderationConfig?.filteredWordsCsv ?: "") }
+    var maxMentions by remember(moderationConfig) { mutableIntStateOf(moderationConfig?.maxMentionsPerMessage ?: 0) }
+    var antiDuplicate by remember(moderationConfig) { mutableStateOf(moderationConfig?.antiDuplicateEnabled ?: false) }
+    var antiCaps by remember(moderationConfig) { mutableStateOf(moderationConfig?.antiCapsEnabled ?: false) }
+    var antiEmojiSpam by remember(moderationConfig) { mutableStateOf(moderationConfig?.antiEmojiSpamEnabled ?: false) }
+    var minAccountAge by remember(moderationConfig) { mutableIntStateOf(moderationConfig?.minAccountAgeDays ?: 0) }
+    var punishmentAction by remember(moderationConfig) { mutableStateOf(moderationConfig?.punishmentAction ?: "DELETE_WARN") }
     var modRoleIds by remember(moderationConfig) { mutableStateOf(moderationConfig?.moderatorRoleIdsCsv ?: "") }
     var warnThreshold by remember(moderationConfig) { mutableIntStateOf(moderationConfig?.warnThresholdForTimeout ?: 3) }
 
-    // Manual destructive moderation state
+    // Manual destructive & channel moderation state
     var selectedGuildId by remember(servers) { mutableStateOf(servers.firstOrNull()?.guildId ?: "") }
+    var channelControlId by remember { mutableStateOf("") }
+    var slowmodeSeconds by remember { mutableStateOf("5") }
     var targetUserId by remember { mutableStateOf("") }
     var targetUsername by remember { mutableStateOf("") }
     var actionReason by remember { mutableStateOf("") }
@@ -301,7 +312,11 @@ fun WelcomeModerationScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    ModToggle("Anti-Link Filter", "Block unauthorized URLs and Discord invites", antiLink) { antiLink = it }
+                    ModToggle("Anti-Link Filter", "Block unauthorized URLs", antiLink) { antiLink = it }
+                    ModToggle("Anti-Invite Filter", "Block external Discord server invites", antiInvite) { antiInvite = it }
+                    ModToggle("Duplicate Message Filter", "Block repeated identical messages", antiDuplicate) { antiDuplicate = it }
+                    ModToggle("Caps-Lock Spam Filter", "Flag messages with >=75% uppercase letters", antiCaps) { antiCaps = it }
+                    ModToggle("Emoji Spam Filter", "Limit excessive emoji floods", antiEmojiSpam) { antiEmojiSpam = it }
                     ModToggle("Anti-Raid Join Monitor", "Alert mod log channel on sudden join spikes", antiRaid) { antiRaid = it }
                     if (antiRaid) {
                         OutlinedTextField(
@@ -321,6 +336,30 @@ fun WelcomeModerationScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = maxMentions.toString(),
+                            onValueChange = { maxMentions = it.filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 50) ?: 0 },
+                            label = { Text("Max Mentions (0=off)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = minAccountAge.toString(),
+                            onValueChange = { minAccountAge = it.filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 365) ?: 0 },
+                            label = { Text("Min Acct Age (days)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Configured Punishment", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("DELETE_WARN", "TIMEOUT", "KICK", "BAN")) { p ->
+                            FilterChip(selected = punishmentAction == p, onClick = { punishmentAction = p }, label = { Text(p) })
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
@@ -349,10 +388,17 @@ fun WelcomeModerationScreen(
                                     antiSpamEnabled = antiSpam,
                                     maxMessagesPerFiveSeconds = maxSpamCount,
                                     antiLinkEnabled = antiLink,
+                                    antiInviteEnabled = antiInvite,
                                     antiRaidEnabled = antiRaid,
                                     raidJoinThresholdPerMinute = raidThreshold,
                                     wordFilterEnabled = wordFilter,
                                     filteredWordsCsv = bannedWords.trim(),
+                                    maxMentionsPerMessage = maxMentions,
+                                    antiDuplicateEnabled = antiDuplicate,
+                                    antiCapsEnabled = antiCaps,
+                                    antiEmojiSpamEnabled = antiEmojiSpam,
+                                    minAccountAgeDays = minAccountAge,
+                                    punishmentAction = punishmentAction,
                                     moderatorRoleIdsCsv = modRoleIds.trim(),
                                     warnThresholdForTimeout = warnThreshold
                                 )
@@ -449,6 +495,51 @@ fun WelcomeModerationScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) { Text("Ban") }
+                    }
+                }
+            }
+
+            // Channel Slowmode & Lock / Unlock Controls (#7, #8)
+            item {
+                StudioCard {
+                    Text("Channel Slowmode & Lockdown", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = channelControlId,
+                        onValueChange = { channelControlId = it.filter(Char::isDigit) },
+                        label = { Text("Discord Channel ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = slowmodeSeconds,
+                            onValueChange = { slowmodeSeconds = it.filter(Char::isDigit) },
+                            label = { Text("Slowmode (sec)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                onSetSlowmode(channelControlId, slowmodeSeconds.toIntOrNull()?.coerceIn(0, 21600) ?: 5)
+                            },
+                            enabled = channelControlId.isNotBlank(),
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("Apply") }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onSetChannelLocked(selectedGuildId, channelControlId, true) },
+                            enabled = selectedGuildId.isNotBlank() && channelControlId.isNotBlank(),
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) { Text("Lock Channel") }
+                        OutlinedButton(
+                            onClick = { onSetChannelLocked(selectedGuildId, channelControlId, false) },
+                            enabled = selectedGuildId.isNotBlank() && channelControlId.isNotBlank(),
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) { Text("Unlock Channel") }
                     }
                 }
             }

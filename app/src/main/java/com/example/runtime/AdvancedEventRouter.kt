@@ -11,6 +11,7 @@ import com.example.data.model.StudioDashboardSection
 import com.example.data.model.StudioJson
 import com.example.data.repository.AdvancedModulesRepository
 import com.example.data.repository.BotStudioRepository
+import com.example.data.repository.UltimateFeaturesRepository
 import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
 import org.json.JSONArray
@@ -20,11 +21,12 @@ import kotlin.random.Random
 
 /**
  * Handles all advanced Sapphire, ProBot, nQN, Music, Ticket, Giveaway, Leveling, Logging,
- * Autoresponder, and Role Panel Discord interactions and live Gateway events.
+ * Autoresponder, Role Panel, TempBan, Economy Rewards & Backup Discord interactions.
  */
 class AdvancedEventRouter(
     private val baseRepo: BotStudioRepository,
     private val advRepo: AdvancedModulesRepository,
+    private val ultimateRepo: UltimateFeaturesRepository,
     private val restClient: DiscordRestClient,
     val musicEngine: LegalMusicPlayerEngine
 ) {
@@ -463,10 +465,18 @@ class AdvancedEventRouter(
             "profile", "rank" -> {
                 val targetId = options["target"]?.ifBlank { invokerId } ?: invokerId
                 val xp = advRepo.getMemberXp(bot.id, guildId, targetId)
+                val rewards = ultimateRepo.getMemberRewards(bot.id, guildId, targetId)
                 val nextLvlXp = AdvancedModulesRepository.xpRequiredForLevel((xp?.level ?: 0) + 1)
+                val badgesLabel = rewards?.badgesCsv?.takeIf { it.isNotBlank() } ?: "None yet (try /daily)"
                 val embed = JSONObject().apply {
-                    put("title", "XP Rank Card — ${xp?.username ?: invokerName}")
-                    put("description", "**Level:** ${xp?.level ?: 0}\n**Total XP:** ${xp?.xp ?: 0} / $nextLvlXp\n**Messages Sent:** ${xp?.messageCount ?: 0}")
+                    put("title", "XP Rank & Profile — ${xp?.username ?: invokerName}")
+                    put(
+                        "description",
+                        "**Level:** ${xp?.level ?: 0}\n**Total XP:** ${xp?.xp ?: 0} / $nextLvlXp\n" +
+                            "**Messages Sent:** ${xp?.messageCount ?: 0}\n" +
+                            "**Coins:** ${rewards?.coins ?: 0} • **Streak:** ${rewards?.streakDays ?: 0}d\n" +
+                            "**Badges:** $badgesLabel"
+                    )
                     put("color", 0x5865F2)
                 }
                 replyHandler(null, embed, null, false)
@@ -500,9 +510,92 @@ class AdvancedEventRouter(
                 val hours = options["hours"]?.toIntOrNull()?.coerceIn(1, 720) ?: 24
                 val reason = "${options["reason"] ?: "Tempban"} (${hours}h)"
                 when (val banRes = restClient.banMember(rawToken, guildId, targetId, reason)) {
-                    is DiscordApiResult.Success -> replyHandler("Temporarily banned <@$targetId> for **$hours hours**. Reason: $reason", null, null, false)
+                    is DiscordApiResult.Success -> {
+                        ultimateRepo.recordTempBan(bot.id, guildId, targetId, targetId, reason, hours)
+                        replyHandler("Temporarily banned <@$targetId> for **$hours hours** (automatic unban scheduled). Reason: $reason", null, null, false)
+                    }
                     is DiscordApiResult.Failure -> replyHandler("Tempban failed: ${banRes.message}", null, null, true)
                 }
+            }
+            "unban" -> {
+                val targetId = options["user_id"].orEmpty().trim()
+                when (val res = restClient.unbanMember(rawToken, guildId, targetId, "Unbanned by $invokerName")) {
+                    is DiscordApiResult.Success -> replyHandler("Unbanned user ID `$targetId`.", null, null, false)
+                    is DiscordApiResult.Failure -> replyHandler("Unban failed: ${res.message}", null, null, true)
+                }
+            }
+            "slowmode" -> {
+                val seconds = options["seconds"]?.toIntOrNull()?.coerceIn(0, 21600) ?: 5
+                when (val res = restClient.updateChannelSlowmode(rawToken, channelId, seconds)) {
+                    is DiscordApiResult.Success -> replyHandler(
+                        if (seconds == 0) "⏱ Slowmode disabled for <#$channelId>."
+                        else "⏱ Channel slowmode set to **${seconds}s** for <#$channelId>.",
+                        null, null, false
+                    )
+                    is DiscordApiResult.Failure -> replyHandler("Slowmode update failed: ${res.message}", null, null, true)
+                }
+            }
+            "lock" -> {
+                when (val res = restClient.lockOrUnlockChannel(rawToken, channelId, guildId, locked = true)) {
+                    is DiscordApiResult.Success -> replyHandler("🔒 Locked <#$channelId> for `@everyone`.", null, null, false)
+                    is DiscordApiResult.Failure -> replyHandler("Lock failed: ${res.message}", null, null, true)
+                }
+            }
+            "unlock" -> {
+                when (val res = restClient.lockOrUnlockChannel(rawToken, channelId, guildId, locked = false)) {
+                    is DiscordApiResult.Success -> replyHandler("🔓 Unlocked <#$channelId> for `@everyone`.", null, null, false)
+                    is DiscordApiResult.Failure -> replyHandler("Unlock failed: ${res.message}", null, null, true)
+                }
+            }
+            "daily" -> {
+                val claim = ultimateRepo.claimDaily(bot.id, guildId.ifBlank { "global" }, invokerId, invokerName)
+                if (!claim.granted) {
+                    val hrs = (claim.remainingMillis / 3_600_000L).coerceAtLeast(1L)
+                    replyHandler("⏳ Daily reward already claimed! Come back in ~**${hrs}h**.", null, null, true)
+                } else {
+                    val embed = JSONObject().apply {
+                        put("title", "🎁 Daily Reward Claimed!")
+                        put(
+                            "description",
+                            "**+${claim.coinsEarned} Coins** & **${claim.streakDays}-Day Streak**!\n" +
+                                if (claim.newBadges.isNotEmpty()) "**Unlocked Badges:** ${claim.newBadges.joinToString(", ")}" else ""
+                        )
+                        put("color", 0x23A55A)
+                    }
+                    replyHandler(null, embed, null, false)
+                }
+            }
+            "weekly" -> {
+                val claim = ultimateRepo.claimWeekly(bot.id, guildId.ifBlank { "global" }, invokerId, invokerName)
+                if (!claim.granted) {
+                    val days = (claim.remainingMillis / 86_400_000L).coerceAtLeast(1L)
+                    replyHandler("⏳ Weekly chest already claimed! Available again in ~**${days}d**.", null, null, true)
+                } else {
+                    val embed = JSONObject().apply {
+                        put("title", "💎 Weekly Reward Chest!")
+                        put("description", "**+${claim.coinsEarned} Coins** added to your balance!")
+                        put("color", 0x5865F2)
+                    }
+                    replyHandler(null, embed, null, false)
+                }
+            }
+            "badges" -> {
+                val rewards = ultimateRepo.getMemberRewards(bot.id, guildId.ifBlank { "global" }, invokerId)
+                val list = rewards?.badgesCsv?.takeIf { it.isNotBlank() } ?: "No badges unlocked yet. Claim `/daily` or `/weekly`!"
+                val embed = JSONObject().apply {
+                    put("title", "🏅 Achievement Badges — $invokerName")
+                    put("description", "**Earned Badges:** $list\n**Coins Balance:** ${rewards?.coins ?: 0}")
+                    put("color", 0xF0B232)
+                }
+                replyHandler(null, embed, null, false)
+            }
+            "backup" -> {
+                val label = options["note"].orEmpty().ifBlank { "Slash Backup by $invokerName" }
+                val snap = ultimateRepo.createBotBackupSnapshot(bot.id, label)
+                replyHandler(
+                    if (snap != null) "💾 Configuration backup **#${snap.id}** saved (`$label`)." else "Unable to create backup.",
+                    null, null, true
+                )
             }
             "suggest" -> {
                 val idea = options["idea"].orEmpty()

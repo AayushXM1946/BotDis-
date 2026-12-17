@@ -17,21 +17,26 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ConfirmationNumber
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartButton
 import androidx.compose.material.icons.rounded.TagFaces
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WavingHand
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,6 +53,11 @@ import com.example.ui.components.StudioCard
 
 fun iconForSection(section: StudioDashboardSection): ImageVector = when (section) {
     StudioDashboardSection.OVERVIEW -> Icons.Rounded.Dashboard
+    StudioDashboardSection.BOT_PROFILE -> Icons.Rounded.Person
+    StudioDashboardSection.BOT_PRESENCE -> Icons.Rounded.Sensors
+    StudioDashboardSection.CLOUD_HOSTING -> Icons.Rounded.Cloud
+    StudioDashboardSection.VIP_MEMBERSHIP -> Icons.Rounded.WorkspacePremium
+    StudioDashboardSection.API_ACCESS -> Icons.Rounded.Key
     StudioDashboardSection.WELCOME -> Icons.Rounded.WavingHand
     StudioDashboardSection.AUTO_MODERATION -> Icons.Rounded.Shield
     StudioDashboardSection.MODERATION -> Icons.Rounded.Gavel
@@ -69,7 +79,7 @@ fun iconForSection(section: StudioDashboardSection): ImageVector = when (section
 }
 
 /**
- * Interactive 19-module directory screen allowing 1-tap navigation to every dedicated dashboard page.
+ * Interactive module directory screen allowing 1-tap navigation to every dedicated dashboard page.
  */
 @Composable
 fun ModulesDirectoryScreen(
@@ -84,8 +94,8 @@ fun ModulesDirectoryScreen(
     ) {
         item {
             SectionHeader(
-                title = "All 19 Bot Modules",
-                subtitle = "Configure every independent Sapphire, ProBot, Music, nQN, Ticket, Giveaway, and Permission module for $activeBotName."
+                title = "All Bot Modules & Studio Controls",
+                subtitle = "Configure every independent Sapphire, ProBot, Music, nQN, Ticket, Giveaway, Cloud Hosting, and VIP module for $activeBotName."
             )
         }
         grouped.forEach { (groupName, sections) ->

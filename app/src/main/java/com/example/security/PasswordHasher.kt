@@ -63,6 +63,12 @@ object PasswordHasher {
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
+    fun sha256Hex(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return toHex(digest)
+    }
+
     private fun pbkdf2(chars: CharArray, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(chars, salt, ITERATIONS, KEY_LENGTH_BITS)
         return try {

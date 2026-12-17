@@ -41,6 +41,7 @@ data class BotProjectEntity(
     val name: String,
     val description: String = "",
     val avatarUri: String? = null,
+    val bannerUri: String? = null,
     val commandPrefix: String = "!",
     val presenceStatus: String = BotPresenceStatus.ONLINE.apiValue,
     val activityType: Int = BotActivityType.PLAYING.apiCode,
@@ -49,6 +50,7 @@ data class BotProjectEntity(
     val welcomeEnabled: Boolean = false,
     val moderationEnabled: Boolean = false,
     val automationsEnabled: Boolean = true,
+    val uptimeAlertEnabled: Boolean = true,
     val wizardStepCompleted: Int = 1,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
@@ -209,10 +211,19 @@ data class ModerationConfigEntity(
     val antiSpamEnabled: Boolean = false,
     val maxMessagesPerFiveSeconds: Int = 5,
     val antiLinkEnabled: Boolean = false,
+    val antiInviteEnabled: Boolean = false,
     val antiRaidEnabled: Boolean = false,
     val raidJoinThresholdPerMinute: Int = 10,
     val wordFilterEnabled: Boolean = false,
     val filteredWordsCsv: String = "",
+    val maxMentionsPerMessage: Int = 0, // 0 = disabled, >=2 active
+    val antiDuplicateEnabled: Boolean = false,
+    val antiCapsEnabled: Boolean = false,
+    val capsThresholdPercent: Int = 75,
+    val antiEmojiSpamEnabled: Boolean = false,
+    val maxEmojisPerMessage: Int = 10,
+    val minAccountAgeDays: Int = 0,
+    val punishmentAction: String = "DELETE_WARN", // DELETE_WARN, TIMEOUT, KICK, BAN
     val moderatorRoleIdsCsv: String = "",
     val warnThresholdForTimeout: Int = 3
 )

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.BotProjectEntity
 import com.example.data.local.LevelingConfigEntity
 import com.example.data.local.MemberXpEntity
+import com.example.data.local.RewardProgressEntity
 import com.example.data.model.LevelRewardSpec
 import com.example.data.model.StudioJson
 import com.example.data.repository.AdvancedModulesRepository
@@ -52,13 +53,14 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudioCard
 
 /**
- * Dedicated screen for Section 7 (Leveling & XP System, Role Rewards, Exclusions, Rank Cards & Leaderboard).
+ * Dedicated screen for Leveling & XP System, Role Rewards, Exclusions, Daily/Weekly Streaks, Badges & Leaderboard.
  */
 @Composable
 fun LevelingScreen(
     bot: BotProjectEntity,
     config: LevelingConfigEntity?,
     leaderboard: List<MemberXpEntity>,
+    rewardProgress: List<RewardProgressEntity> = emptyList(),
     onSaveConfig: (LevelingConfigEntity) -> Unit,
     onResetLeaderboard: () -> Unit
 ) {
@@ -330,6 +332,36 @@ fun LevelingScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+
+        if (rewardProgress.isNotEmpty()) {
+            item {
+                Text(
+                    "Daily/Weekly Streaks & Achievement Badges (${rewardProgress.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            items(rewardProgress.size, key = { idx -> "rp_${rewardProgress[idx].userId}_${rewardProgress[idx].guildId}" }) { idx ->
+                val rp = rewardProgress[idx]
+                StudioCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(rp.username, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${rp.coins} coins • Streak: ${rp.streakDays}d • Badges: ${rp.badgesCsv.ifBlank { "None yet" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        CodePill("${rp.streakDays}d")
+                    }
                 }
             }
         }

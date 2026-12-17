@@ -352,6 +352,78 @@ class DiscordRestClient(
         }
     }
 
+    suspend fun unbanMember(rawToken: String, guildId: String, userId: String, reason: String? = null): DiscordApiResult<Unit> {
+        val headers = if (!reason.isNullOrBlank()) mapOf("X-Audit-Log-Reason" to URLEncoder.encode(reason.take(200), "UTF-8")) else emptyMap()
+        return when (val res = executeJson("DELETE", "/guilds/$guildId/bans/$userId", rawToken, extraHeaders = headers)) {
+            is DiscordApiResult.Success -> DiscordApiResult.Success(Unit)
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
+    suspend fun updateChannelSlowmode(rawToken: String, channelId: String, seconds: Int): DiscordApiResult<Unit> {
+        val clamped = seconds.coerceIn(0, 21600)
+        val body = JSONObject().put("rate_limit_per_user", clamped).toString()
+        return when (val res = executeJson("PATCH", "/channels/$channelId", rawToken, body)) {
+            is DiscordApiResult.Success -> DiscordApiResult.Success(Unit)
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
+    suspend fun lockOrUnlockChannel(
+        rawToken: String,
+        channelId: String,
+        guildId: String,
+        locked: Boolean
+    ): DiscordApiResult<Unit> {
+        val sendMessagesBit = "2048" // SEND_MESSAGES = 1 << 11
+        val body = JSONObject().apply {
+            if (locked) {
+                put("deny", sendMessagesBit)
+                put("allow", "0")
+            } else {
+                put("deny", "0")
+                put("allow", "0")
+            }
+            put("type", 0) // role overwrite for @everyone
+        }.toString()
+        return when (val res = executeJson("PUT", "/channels/$channelId/permissions/$guildId", rawToken, body)) {
+            is DiscordApiResult.Success -> DiscordApiResult.Success(Unit)
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
+    suspend fun updateBotProfile(
+        rawToken: String,
+        username: String?,
+        avatarDataUri: String? = null,
+        bannerDataUri: String? = null
+    ): DiscordApiResult<DiscordBotIdentity> {
+        val body = JSONObject().apply {
+            if (!username.isNullOrBlank()) put("username", username.trim().take(32))
+            if (!avatarDataUri.isNullOrBlank()) put("avatar", avatarDataUri)
+            if (!bannerDataUri.isNullOrBlank()) put("banner", bannerDataUri)
+        }.toString()
+        return when (val res = executeJson("PATCH", "/users/@me", rawToken, body)) {
+            is DiscordApiResult.Success -> verifyBotToken(rawToken)
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
+    suspend fun updateBotApplication(
+        rawToken: String,
+        description: String?,
+        iconDataUri: String? = null
+    ): DiscordApiResult<Unit> {
+        val body = JSONObject().apply {
+            if (description != null) put("description", description.trim().take(400))
+            if (!iconDataUri.isNullOrBlank()) put("icon", iconDataUri)
+        }.toString()
+        return when (val res = executeJson("PATCH", "/oauth2/applications/@me", rawToken, body)) {
+            is DiscordApiResult.Success -> DiscordApiResult.Success(Unit)
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
     suspend fun timeoutMember(
         rawToken: String,
         guildId: String,

@@ -10,6 +10,7 @@ import com.example.data.model.CommandResponseType
 import com.example.data.model.CommandTriggerType
 import com.example.data.model.DiscordPermissionFlag
 import com.example.data.model.StudioJson
+import com.example.data.repository.AdvancedModulesRepository
 import com.example.data.repository.BotStudioRepository
 import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
@@ -30,8 +31,8 @@ class CommandAndAutomationProcessor(
 ) {
     private val cooldowns = ConcurrentHashMap<String, Long>()
     private val spamBuckets = ConcurrentHashMap<String, MutableList<Long>>()
+    private val lastMessageNormalized = ConcurrentHashMap<String, String>()
     private val raidJoinBuckets = ConcurrentHashMap<String, MutableList<Long>>()
-    private val urlRegex = Regex("(https?://|discord\\.gg/|www\\.)\\S+", RegexOption.IGNORE_CASE)
 
     suspend fun handleInteractionCreate(
         bot: BotProjectEntity,
@@ -294,9 +295,21 @@ class CommandAndAutomationProcessor(
         val server = if (guildId.isNotEmpty()) repository.getServer(bot.id, guildId) else null
         val serverName = server?.name ?: "this server"
 
-        // Anti-Raid threshold check
+        // Anti-Raid & Suspicious New Account Detection (#10, #18)
         if (bot.moderationEnabled) {
             val mod = repository.getModerationConfig(bot.id)
+            if (mod != null && mod.minAccountAgeDays > 0 && userId.isNotBlank() && mod.logChannelId.isNotBlank()) {
+                val ageDays = AdvancedModulesRepository.discordAccountAgeDaysFromSnowflake(userId)
+                if (ageDays < mod.minAccountAgeDays) {
+                    val alert = JSONObject().apply {
+                        put("title", "Suspicious New Account Joined")
+                        put("description", "<@$userId> (`$username`) joined **$serverName** with an account age of **$ageDays day(s)** (minimum configured: ${mod.minAccountAgeDays} days).")
+                        put("color", 0xF0B232)
+                    }
+                    restClient.sendChannelMessage(rawToken, mod.logChannelId, embed = alert)
+                    repository.logActivity(bot.id, "WARN", "MODERATION", "Suspicious account alert: $username (${ageDays}d old) joined $serverName")
+                }
+            }
             if (mod != null && mod.antiRaidEnabled && guildId.isNotEmpty()) {
                 val now = System.currentTimeMillis()
                 val list = raidJoinBuckets.getOrPut("${bot.id}:$guildId") { mutableListOf() }
@@ -657,30 +670,23 @@ class CommandAndAutomationProcessor(
         content: String
     ): Boolean {
         val mod = repository.getModerationConfig(bot.id) ?: return false
+        val msgKey = "${bot.id}:$guildId:$userId"
+        val prevMsg = lastMessageNormalized[msgKey]
+        val normalized = content.trim().lowercase().replace(Regex("\\s+"), " ")
 
-        // 1. Word filter
-        if (mod.wordFilterEnabled && mod.filteredWordsCsv.isNotBlank()) {
-            val bannedWords = mod.filteredWordsCsv.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-            val lower = content.lowercase()
-            val hit = bannedWords.firstOrNull { lower.contains(it) }
-            if (hit != null) {
-                restClient.deleteMessage(rawToken, channelId, messageId)
-                issueAutoWarning(bot, mod, rawToken, guildId, userId, username, "Filtered word detected")
-                return true
-            }
-        }
+        val violation = AutoModInspector.inspectMessage(mod, content, prevMsg)
+        lastMessageNormalized[msgKey] = normalized
 
-        // 2. Anti-link
-        if (mod.antiLinkEnabled && urlRegex.containsMatchIn(content)) {
+        if (violation != null) {
             restClient.deleteMessage(rawToken, channelId, messageId)
-            issueAutoWarning(bot, mod, rawToken, guildId, userId, username, "Unauthorized external link")
+            applyConfiguredPunishment(bot, mod, rawToken, guildId, userId, username, violation.reason)
             return true
         }
 
-        // 3. Anti-spam
+        // Anti-spam burst check (#9)
         if (mod.antiSpamEnabled) {
             val now = System.currentTimeMillis()
-            val bucket = spamBuckets.getOrPut("${bot.id}:$guildId:$userId") { mutableListOf() }
+            val bucket = spamBuckets.getOrPut(msgKey) { mutableListOf() }
             val recentCount = synchronized(bucket) {
                 bucket.removeAll { now - it > 5_000L }
                 bucket.add(now)
@@ -688,14 +694,14 @@ class CommandAndAutomationProcessor(
             }
             if (recentCount > mod.maxMessagesPerFiveSeconds.coerceAtLeast(2)) {
                 restClient.deleteMessage(rawToken, channelId, messageId)
-                issueAutoWarning(bot, mod, rawToken, guildId, userId, username, "Anti-spam flood protection")
+                applyConfiguredPunishment(bot, mod, rawToken, guildId, userId, username, "Anti-spam flood protection")
                 return true
             }
         }
         return false
     }
 
-    private suspend fun issueAutoWarning(
+    private suspend fun applyConfiguredPunishment(
         bot: BotProjectEntity,
         mod: com.example.data.local.ModerationConfigEntity,
         rawToken: String,
@@ -710,7 +716,7 @@ class CommandAndAutomationProcessor(
                 guildId = guildId,
                 targetUserId = userId,
                 targetUsername = username,
-                moderatorName = "${bot.name} Shield",
+                moderatorName = "${bot.name} AutoMod",
                 reason = reason
             )
         )
@@ -724,10 +730,19 @@ class CommandAndAutomationProcessor(
                 success = true
             )
         )
-        if (totalWarnings >= mod.warnThresholdForTimeout.coerceAtLeast(1) && guildId.isNotEmpty()) {
-            restClient.timeoutMember(rawToken, guildId, userId, 10, "Reached $totalWarnings moderation warnings")
+        if (guildId.isNotEmpty()) {
+            when (mod.punishmentAction) {
+                "TIMEOUT" -> restClient.timeoutMember(rawToken, guildId, userId, 10, "AutoMod: $reason")
+                "KICK" -> restClient.kickMember(rawToken, guildId, userId, "AutoMod: $reason")
+                "BAN" -> restClient.banMember(rawToken, guildId, userId, "AutoMod: $reason")
+                else -> {
+                    if (totalWarnings >= mod.warnThresholdForTimeout.coerceAtLeast(1)) {
+                        restClient.timeoutMember(rawToken, guildId, userId, 10, "Reached $totalWarnings moderation warnings")
+                    }
+                }
+            }
         }
-        logModerationAction(bot, rawToken, "Auto-Moderation Action", "<@$userId> flagged ($reason). Total warnings: $totalWarnings")
+        logModerationAction(bot, rawToken, "Auto-Moderation (${mod.punishmentAction})", "<@$userId> flagged ($reason). Total warnings: $totalWarnings")
     }
 
     private suspend fun logModerationAction(

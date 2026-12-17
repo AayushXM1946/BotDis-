@@ -67,8 +67,8 @@ class StudioCoreUnitTest {
     }
 
     @Test
-    fun advancedCatalog_includesAll17MusicCommandsAndAll19DashboardSections() {
-        assertEquals(19, com.example.data.model.StudioDashboardSection.entries.size)
+    fun advancedCatalog_includesAll17MusicCommandsAndAllDashboardSections() {
+        assertEquals(24, com.example.data.model.StudioDashboardSection.entries.size)
         val allNames = com.example.data.model.AdvancedBuiltInCommandsCatalog.all.map { it.name }.toSet()
         val requiredMusic = setOf(
             "play", "pause", "resume", "skip", "stop", "queue", "nowplaying",
@@ -76,7 +76,62 @@ class StudioCoreUnitTest {
             "seek", "lyrics", "filters", "autoplay"
         )
         assertTrue(allNames.containsAll(requiredMusic))
-        assertTrue(allNames.containsAll(setOf("banner", "roleinfo", "channelinfo", "botinfo", "serverstats", "membercount", "rank", "leaderboard", "warn", "tempban", "ticket", "suggest", "rules")))
+        assertTrue(allNames.containsAll(setOf(
+            "banner", "roleinfo", "channelinfo", "botinfo", "serverstats",
+            "membercount", "rank", "leaderboard", "warn", "tempban", "unban",
+            "slowmode", "lock", "unlock", "daily", "weekly", "badges", "backup",
+            "ticket", "suggest", "rules"
+        )))
+    }
+
+    @Test
+    fun autoModInspector_detectsInviteMentionDuplicateCapsAndEmojiSpam() {
+        val cfg = com.example.data.local.ModerationConfigEntity(
+            botId = 1L,
+            antiInviteEnabled = true,
+            antiLinkEnabled = true,
+            antiDuplicateEnabled = true,
+            antiCapsEnabled = true,
+            antiEmojiSpamEnabled = true,
+            maxMentionsPerMessage = 2
+        )
+        val inviteHit = com.example.runtime.AutoModInspector.inspectMessage(
+            mod = cfg,
+            content = "Join discord.gg/abc123 now!"
+        )
+        assertEquals("ANTI_INVITE", inviteHit?.ruleKey)
+
+        val mentionHit = com.example.runtime.AutoModInspector.inspectMessage(
+            mod = cfg,
+            content = "Hey <@111> <@222> <@333>"
+        )
+        assertEquals("EXCESSIVE_MENTIONS", mentionHit?.ruleKey)
+
+        val dupHit = com.example.runtime.AutoModInspector.inspectMessage(
+            mod = cfg,
+            content = "same spam msg",
+            previousNormalizedMessage = "same spam msg"
+        )
+        assertEquals("DUPLICATE_SPAM", dupHit?.ruleKey)
+
+        val capsHit = com.example.runtime.AutoModInspector.inspectMessage(
+            mod = cfg,
+            content = "THIS IS ALL UPPERCASE SPAM MESSAGE"
+        )
+        assertEquals("CAPS_SPAM", capsHit?.ruleKey)
+    }
+
+    @Test
+    fun sha256AndHostingUrlValidation_enforceStrictSecurity() {
+        val hashA = PasswordHasher.sha256Hex("dbs_secret_123")
+        val hashB = PasswordHasher.sha256Hex("dbs_secret_123")
+        assertEquals(64, hashA.length)
+        assertEquals(hashA, hashB)
+
+        assertEquals("https://bot-agent.example.com", EncryptedTokenVault.validateHostingEndpointUrl("https://bot-agent.example.com/"))
+        assertNull(EncryptedTokenVault.validateHostingEndpointUrl("http://insecure.example.com"))
+        assertNull(EncryptedTokenVault.validateHostingEndpointUrl("https://169.254.169.254/latest"))
+        assertNull(EncryptedTokenVault.validateHttpsUrl("https://127.0.0.1:8443"))
     }
 
     @Test

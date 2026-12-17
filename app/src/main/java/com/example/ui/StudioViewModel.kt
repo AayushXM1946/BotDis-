@@ -11,10 +11,13 @@ import com.example.data.local.AutoresponderEntity
 import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotCredentialEntity
 import com.example.data.local.BotProjectEntity
+import com.example.data.local.CloudDeploymentEntity
 import com.example.data.local.CommandUsageCount
+import com.example.data.local.ConfigBackupEntity
 import com.example.data.local.DiscordServerEntity
 import com.example.data.local.EmbedTemplateEntity
 import com.example.data.local.GiveawayEntity
+import com.example.data.local.HostingPlanEntity
 import com.example.data.local.LevelingConfigEntity
 import com.example.data.local.LoggingConfigEntity
 import com.example.data.local.MemberXpEntity
@@ -24,18 +27,24 @@ import com.example.data.local.MusicConfigEntity
 import com.example.data.local.MusicPlaylistEntity
 import com.example.data.local.PermissionProfileEntity
 import com.example.data.local.PollEntity
+import com.example.data.local.RewardProgressEntity
 import com.example.data.local.RolePanelEntity
 import com.example.data.local.ServerModuleConfigEntity
+import com.example.data.local.StudioApiKeyEntity
 import com.example.data.local.SuggestionEntity
+import com.example.data.local.TempBanEntity
 import com.example.data.local.TicketConfigEntity
 import com.example.data.local.TicketEntity
 import com.example.data.local.UserEntity
+import com.example.data.local.VipSubscriptionEntity
 import com.example.data.local.WelcomeConfigEntity
 import com.example.data.model.StudioDashboardSection
 import com.example.data.model.StudioJson
 import com.example.data.repository.AuthResult
 import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
+import com.example.hosting.CloudHostingResult
+import com.example.hosting.CloudTerminalLogLine
 import com.example.runtime.BotRuntimeSnapshot
 import com.example.runtime.ExportedBundleResult
 import com.example.runtime.GuildMusicState
@@ -66,7 +75,9 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
     private val authRepo = container.authRepository
     private val repo = container.studioRepository
     private val advRepo = container.advancedRepository
+    private val ultRepo = container.ultimateRepository
     private val restClient = container.discordRestClient
+    private val cloudClient = container.cloudHostingClient
     val runtimeEngine = container.runtimeEngine
     val musicEngine = container.musicEngine
     private val exporter = container.nodeExporter
@@ -228,6 +239,44 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         .flatMapLatest { bot -> if (bot != null) advRepo.observeServerModuleConfigs(bot.id) else flowOf(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // --- Ultimate Features: Cloud Hosting, VIP, API Keys, Backups, TempBans, Rewards ---
+    val hostingPlans: StateFlow<List<HostingPlanEntity>> = ultRepo.observeHostingPlans()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val vipSubscription: StateFlow<VipSubscriptionEntity?> = sessionState
+        .flatMapLatest { session ->
+            if (session.userId != null) ultRepo.observeSubscription(session.userId) else flowOf(null)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeCloudDeployment: StateFlow<CloudDeploymentEntity?> = activeBot
+        .flatMapLatest { bot -> if (bot != null) ultRepo.observeDeployment(bot.id) else flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeBackups: StateFlow<List<ConfigBackupEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) ultRepo.observeBackups(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeTempBans: StateFlow<List<TempBanEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) ultRepo.observeTempBans(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeRewardProgress: StateFlow<List<RewardProgressEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) ultRepo.observeRewardProgress(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val apiKeys: StateFlow<List<StudioApiKeyEntity>> = sessionState
+        .flatMapLatest { session ->
+            if (session.userId != null) ultRepo.observeApiKeys(session.userId) else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _cloudTerminalLogs = MutableStateFlow<List<CloudTerminalLogLine>>(emptyList())
+    val cloudTerminalLogs: StateFlow<List<CloudTerminalLogLine>> = _cloudTerminalLogs.asStateFlow()
+
+    private val _newlyGeneratedApiKey = MutableStateFlow<String?>(null)
+    val newlyGeneratedApiKey: StateFlow<String?> = _newlyGeneratedApiKey.asStateFlow()
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
@@ -246,6 +295,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
     init {
         viewModelScope.launch {
             _hasAccounts.value = authRepo.hasRegisteredAccounts()
+            ultRepo.ensureDefaultPlansSeeded()
         }
     }
 
@@ -876,6 +926,331 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
             _exportEvents.emit(bundle)
             emitBanner("Node.js package ready (${bundle.includedFiles.size} files, secrets excluded).")
             _isBusy.value = false
+        }
+    }
+
+    // --- Bot-Only Profile & Live Discord Presence Sync ---
+    fun updateBotProfileAndSyncDiscord(
+        bot: BotProjectEntity,
+        newName: String,
+        newDescription: String,
+        newPrefix: String,
+        avatarDataUri: String? = null,
+        bannerDataUri: String? = null,
+        localAvatarUri: String? = bot.avatarUri,
+        localBannerUri: String? = bot.bannerUri,
+        pushToDiscordApi: Boolean = true
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val updatedBot = bot.copy(
+                name = newName.trim().ifBlank { bot.name },
+                description = newDescription.trim(),
+                commandPrefix = newPrefix.trim().ifBlank { "!" },
+                avatarUri = localAvatarUri,
+                bannerUri = localBannerUri
+            )
+            repo.updateBot(updatedBot)
+
+            if (pushToDiscordApi) {
+                val token = repo.decryptBotToken(bot.id)
+                if (!token.isNullOrBlank()) {
+                    val userRes = restClient.updateBotProfile(
+                        rawToken = token,
+                        username = updatedBot.name,
+                        avatarDataUri = avatarDataUri,
+                        bannerDataUri = bannerDataUri
+                    )
+                    restClient.updateBotApplication(token, updatedBot.description, avatarDataUri)
+                    when (userRes) {
+                        is DiscordApiResult.Success -> {
+                            val id = userRes.data
+                            repo.getCredential(bot.id)?.let { cred ->
+                                repo.saveEncryptedCredential(
+                                    botId = bot.id,
+                                    applicationId = cred.applicationId,
+                                    rawBotToken = token,
+                                    discordBotUserId = id.userId,
+                                    verifiedUsername = id.username,
+                                    verifiedAvatarUrl = id.avatarUrl
+                                )
+                            }
+                            repo.logActivity(bot.id, "AUDIT", "DISCORD_API", "Synced Bot Profile (@${id.username}) to Discord.")
+                            emitBanner("Bot profile saved & synced live to Discord!")
+                        }
+                        is DiscordApiResult.Failure -> {
+                            emitBanner("Saved locally; Discord sync notice: ${userRes.message}", isError = true)
+                        }
+                    }
+                } else {
+                    emitBanner("Saved bot appearance locally (connect a token to push to Discord).")
+                }
+            } else {
+                emitBanner("Saved bot profile.")
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateBotPresenceLive(bot: BotProjectEntity) {
+        viewModelScope.launch {
+            repo.updateBot(bot)
+            runtimeEngine.sendLivePresenceUpdate(bot)
+            emitBanner("Updated bot status (${bot.presenceStatus}) & activity.")
+        }
+    }
+
+    // --- Channel Moderation Quick Tools (#7, #8) ---
+    fun setChannelSlowmode(botId: Long, channelId: String, seconds: Int) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val token = repo.decryptBotToken(botId)
+            if (token.isNullOrBlank() || channelId.isBlank()) {
+                emitBanner("Bot token and valid Channel ID are required.", isError = true)
+            } else {
+                when (val res = restClient.updateChannelSlowmode(token, channelId.trim(), seconds)) {
+                    is DiscordApiResult.Success -> emitBanner("Channel slowmode set to ${seconds}s.")
+                    is DiscordApiResult.Failure -> emitBanner("Slowmode failed: ${res.message}", isError = true)
+                }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun setChannelLocked(botId: Long, guildId: String, channelId: String, locked: Boolean) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val token = repo.decryptBotToken(botId)
+            if (token.isNullOrBlank() || channelId.isBlank() || guildId.isBlank()) {
+                emitBanner("Bot token, Server, and Channel ID are required.", isError = true)
+            } else {
+                when (val res = restClient.lockOrUnlockChannel(token, channelId.trim(), guildId, locked)) {
+                    is DiscordApiResult.Success -> emitBanner(if (locked) "Channel locked." else "Channel unlocked.")
+                    is DiscordApiResult.Failure -> emitBanner("Lock toggle failed: ${res.message}", isError = true)
+                }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    // --- 24/7 Cloud Hosting Control Plane ---
+    fun saveCloudHostingSetup(
+        botId: Long,
+        endpointUrl: String,
+        rawApiSecret: String?,
+        region: String,
+        planTier: String,
+        envVarsJson: String,
+        autoRecoveryEnabled: Boolean,
+        maxRestartsPerHour: Int,
+        verifyConnection: Boolean = true
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val dep = ultRepo.saveDeploymentEndpointAndSecret(
+                botId = botId,
+                endpointUrl = endpointUrl,
+                rawApiSecret = rawApiSecret,
+                region = region,
+                planTier = planTier,
+                envVarsJson = envVarsJson,
+                autoRecoveryEnabled = autoRecoveryEnabled,
+                maxRestartsPerHour = maxRestartsPerHour
+            )
+            if (verifyConnection && dep.hostingEndpointUrl.isNotBlank()) {
+                val secret = ultRepo.decryptHostingSecret(dep).orEmpty()
+                when (val health = cloudClient.verifyEndpointHealth(dep.hostingEndpointUrl, secret)) {
+                    is CloudHostingResult.Success -> {
+                        ultRepo.saveDeployment(dep.copy(lastError = null, lastSyncedAt = System.currentTimeMillis()))
+                        repo.logActivity(botId, "INFO", "HOSTING", health.data)
+                        emitBanner(health.data)
+                    }
+                    is CloudHostingResult.Failure -> {
+                        ultRepo.saveDeployment(dep.copy(status = "ERROR", lastError = health.message))
+                        emitBanner("Saved hosting config, but endpoint check returned: ${health.message}", isError = true)
+                    }
+                }
+            } else {
+                emitBanner("Saved Cloud Hosting deployment settings.")
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun deployToCloudHosting(botId: Long) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val dep = ultRepo.getDeployment(botId)
+            if (dep.hostingEndpointUrl.isBlank()) {
+                emitBanner("Configure an HTTPS Cloud Hosting Agent endpoint first (or export the Docker package).", isError = true)
+                _isBusy.value = false
+                return@launch
+            }
+            val bot = repo.getBot(botId)
+            if (bot == null) {
+                _isBusy.value = false
+                return@launch
+            }
+            val secret = ultRepo.decryptHostingSecret(dep).orEmpty()
+            val payload = org.json.JSONObject().apply {
+                put("botId", bot.id)
+                put("botName", bot.name)
+                put("region", dep.region)
+                put("planTier", dep.planTier)
+                put("autoRecovery", dep.autoRecoveryEnabled)
+                put("maxRestartsPerHour", dep.maxRestartsPerHour)
+                put("presenceStatus", bot.presenceStatus)
+                put("activityText", bot.activityText)
+            }.toString()
+            when (val res = cloudClient.deployBotBundle(dep.hostingEndpointUrl, secret, payload)) {
+                is CloudHostingResult.Success -> {
+                    val t = res.data
+                    ultRepo.saveDeployment(
+                        dep.copy(
+                            remoteDeploymentId = t.deploymentId,
+                            status = t.status,
+                            cpuUsagePercent = t.cpuPercent,
+                            ramUsageMb = t.ramUsageMb,
+                            storageUsageMb = t.storageUsageMb,
+                            networkUsageMb = t.networkUsageMb,
+                            restartCount = t.restartCount,
+                            lastRestartAt = System.currentTimeMillis(),
+                            lastError = t.lastError,
+                            lastSyncedAt = System.currentTimeMillis()
+                        )
+                    )
+                    repo.logActivity(botId, "GATEWAY", "HOSTING", "Deployed '${bot.name}' to 24/7 Cloud Container (${t.region})")
+                    emitBanner("Bot deployed to 24/7 Cloud Hosting!")
+                }
+                is CloudHostingResult.Failure -> {
+                    ultRepo.saveDeployment(dep.copy(status = "ERROR", lastError = res.message))
+                    emitBanner("Cloud deploy failed: ${res.message}", isError = true)
+                }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun sendCloudLifecycleCommand(botId: Long, action: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val dep = ultRepo.getDeployment(botId)
+            if (dep.hostingEndpointUrl.isBlank()) {
+                emitBanner("No Cloud Hosting Endpoint configured yet.", isError = true)
+                _isBusy.value = false
+                return@launch
+            }
+            val secret = ultRepo.decryptHostingSecret(dep).orEmpty()
+            when (val res = cloudClient.sendLifecycleCommand(dep.hostingEndpointUrl, secret, dep.remoteDeploymentId, action)) {
+                is CloudHostingResult.Success -> {
+                    val t = res.data
+                    ultRepo.saveDeployment(
+                        dep.copy(
+                            status = t.status,
+                            cpuUsagePercent = t.cpuPercent,
+                            ramUsageMb = t.ramUsageMb,
+                            storageUsageMb = t.storageUsageMb,
+                            networkUsageMb = t.networkUsageMb,
+                            restartCount = t.restartCount,
+                            lastRestartAt = if (action == "restart" || action == "redeploy") System.currentTimeMillis() else dep.lastRestartAt,
+                            lastError = t.lastError,
+                            lastSyncedAt = System.currentTimeMillis()
+                        )
+                    )
+                    repo.logActivity(botId, "INFO", "HOSTING", "Cloud action '$action' -> ${t.status}")
+                    emitBanner("Cloud container $action executed (${t.status}).")
+                }
+                is CloudHostingResult.Failure -> {
+                    ultRepo.saveDeployment(dep.copy(lastError = res.message))
+                    emitBanner("Cloud $action failed: ${res.message}", isError = true)
+                }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun refreshCloudStatusAndLogs(botId: Long) {
+        viewModelScope.launch {
+            val dep = ultRepo.getDeployment(botId)
+            if (dep.hostingEndpointUrl.isBlank()) {
+                emitBanner("Configure a Cloud Hosting Endpoint first to poll live container logs.", isError = true)
+                return@launch
+            }
+            _isBusy.value = true
+            val secret = ultRepo.decryptHostingSecret(dep).orEmpty()
+            when (val st = cloudClient.fetchTelemetry(dep.hostingEndpointUrl, secret, dep.remoteDeploymentId)) {
+                is CloudHostingResult.Success -> {
+                    val t = st.data
+                    ultRepo.saveDeployment(
+                        dep.copy(
+                            status = t.status,
+                            cpuUsagePercent = t.cpuPercent,
+                            ramUsageMb = t.ramUsageMb,
+                            storageUsageMb = t.storageUsageMb,
+                            networkUsageMb = t.networkUsageMb,
+                            restartCount = t.restartCount,
+                            lastError = t.lastError,
+                            lastSyncedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+                is CloudHostingResult.Failure -> {
+                    ultRepo.saveDeployment(dep.copy(status = "ERROR", lastError = st.message))
+                    emitBanner("Telemetry refresh failed: ${st.message}", isError = true)
+                }
+            }
+            val logsRes = cloudClient.fetchLogs(dep.hostingEndpointUrl, secret, dep.remoteDeploymentId)
+            if (logsRes is CloudHostingResult.Success) {
+                _cloudTerminalLogs.value = logsRes.data
+            }
+            _isBusy.value = false
+        }
+    }
+
+    // --- VIP Plans, Backups & API Keys ---
+    fun selectVipPlan(tierCode: String) {
+        val ownerId = sessionState.value.userId ?: return
+        viewModelScope.launch {
+            ultRepo.selectPlanTier(ownerId, tierCode)
+            emitBanner("Active plan switched to $tierCode.")
+        }
+    }
+
+    fun saveCustomHostingPlan(plan: HostingPlanEntity) {
+        viewModelScope.launch {
+            ultRepo.saveCustomPlanConfig(plan)
+            emitBanner("Updated plan limits & pricing for ${plan.displayName}.")
+        }
+    }
+
+    fun createBackupSnapshot(botId: Long, reason: String) {
+        viewModelScope.launch {
+            val snap = ultRepo.createBotBackupSnapshot(botId, reason)
+            if (snap != null) emitBanner("Created configuration backup #${snap.id}.")
+        }
+    }
+
+    fun deleteBackupSnapshot(id: Long) {
+        viewModelScope.launch { ultRepo.deleteBackup(id) }
+    }
+
+    fun generateApiKey(label: String, scopesCsv: String, hourlyLimit: Int) {
+        val ownerId = sessionState.value.userId ?: return
+        viewModelScope.launch {
+            val res = ultRepo.generateApiKey(ownerId, label, scopesCsv, hourlyLimit)
+            _newlyGeneratedApiKey.value = res.plaintextKeyShownOnce
+            emitBanner("Generated SHA-256 scoped API key '${res.entity.keyPrefix}'.")
+        }
+    }
+
+    fun dismissNewlyGeneratedApiKey() {
+        _newlyGeneratedApiKey.value = null
+    }
+
+    fun revokeApiKey(id: Long) {
+        viewModelScope.launch {
+            ultRepo.revokeApiKey(id)
+            emitBanner("Revoked API key.")
         }
     }
 

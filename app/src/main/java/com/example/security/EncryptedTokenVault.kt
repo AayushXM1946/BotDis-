@@ -115,6 +115,17 @@ class EncryptedTokenVault(
             return trimmed
         }
 
+        fun validateHostingEndpointUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return null
+            val parsed = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            val scheme = parsed.scheme?.lowercase() ?: return null
+            val host = parsed.host?.lowercase() ?: return null
+            if (scheme != "https") return null
+            if (host == "169.254.169.254" || host == "::1") return null
+            return trimmed
+        }
+
         fun validatePasswordStrength(password: String): String? {
             if (password.length < 8) return "Password must be at least 8 characters."
             if (!password.any { it.isUpperCase() }) return "Include at least one uppercase letter."

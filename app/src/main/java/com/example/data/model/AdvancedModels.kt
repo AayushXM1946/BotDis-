@@ -13,12 +13,17 @@ enum class StudioDashboardSection(
     val group: String
 ) {
     OVERVIEW("overview", "Overview", "Bot KPIs, quick launch & recent activity", false, "Core"),
+    BOT_PROFILE("bot_profile", "Bot Profile & Appearance", "Avatar, banner, username, description & branding", false, "Bot Control"),
+    BOT_PRESENCE("bot_presence", "Activity & Presence", "Online/Idle/DND & Playing/Listening/Watching", false, "Bot Control"),
+    CLOUD_HOSTING("cloud_hosting", "24/7 Cloud Hosting", "Containers, CPU/RAM meters, logs & deploy wizard", false, "Cloud & Account"),
+    VIP_MEMBERSHIP("vip_membership", "VIP Membership & Plans", "Free, Basic, Pro, VIP & Premium limits & pricing", false, "Cloud & Account"),
+    API_ACCESS("api_access", "API Access & Backups", "Scoped SHA-256 API keys & config snapshots", false, "Cloud & Account"),
     WELCOME("welcome", "Welcome", "Greetings, embeds, banners & auto-roles", true, "Community & Roles"),
-    AUTO_MODERATION("auto_moderation", "Auto Moderation", "Anti-spam, anti-link, anti-raid & word filters", true, "Moderation & Logging"),
-    MODERATION("moderation", "Moderation", "Warn, kick, ban, tempban, timeout & purge", true, "Moderation & Logging"),
+    AUTO_MODERATION("auto_moderation", "Auto Moderation", "Anti-spam, anti-link, anti-invite, caps, emoji & raid", true, "Moderation & Logging"),
+    MODERATION("moderation", "Moderation", "Warn, kick, ban, tempban, slowmode, lock & purge", true, "Moderation & Logging"),
     REACTION_ROLES("reaction_roles", "Reaction Roles", "Emoji reaction self-assignable role panels", true, "Community & Roles"),
     BUTTON_ROLES("button_roles", "Button & Menu Roles", "Interactive buttons & dropdown role pickers", true, "Community & Roles"),
-    LEVELING("leveling", "Leveling", "XP rates, rank cards, rewards & leaderboards", true, "Community & Roles"),
+    LEVELING("leveling", "Leveling", "XP rates, daily/weekly rewards, badges & leaderboards", true, "Community & Roles"),
     CUSTOM_COMMANDS("custom_commands", "Custom Commands", "Trigger -> Conditions -> Actions -> Response", true, "Core"),
     AUTORESPONDER("autoresponder", "Autoresponder", "Keyword & regex auto-replies with reactions", true, "Core"),
     LOGGING("logging", "Logging", "Message, member, role, channel & voice logs", true, "Moderation & Logging"),
@@ -143,6 +148,15 @@ object AdvancedBuiltInCommandsCatalog {
         BuiltInCommandBlueprint("seek", "Seek to a specific timestamp (seconds) in the active track", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 2, listOf(CommandArgument("seconds", "Position in seconds", CommandArgType.INTEGER.name, true)), "Seeked playback."),
         BuiltInCommandBlueprint("lyrics", "Display configured or track lyrics for the active song", CommandTriggerType.BOTH, CommandResponseType.EMBED, "EVERYONE", 5, listOf(CommandArgument("query", "Optional song title", CommandArgType.STRING.name, false)), "Track lyrics."),
         BuiltInCommandBlueprint("filters", "Switch audio filter preset (Flat, Bassboost, Nightcore, Vaporwave, Lo-Fi)", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 3, listOf(CommandArgument("preset", "none, bassboost, nightcore, vaporwave, or lofi", CommandArgType.STRING.name, true)), "Audio filter updated."),
-        BuiltInCommandBlueprint("autoplay", "Toggle automatic playlist continuation when the queue ends", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 3, emptyList(), "Autoplay toggled.")
+        BuiltInCommandBlueprint("autoplay", "Toggle automatic playlist continuation when the queue ends", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 3, emptyList(), "Autoplay toggled."),
+        // Ultimate 100 Features Commands (#4, #7, #8, #37, #38, #39, #90)
+        BuiltInCommandBlueprint("slowmode", "Set slowmode delay (seconds) for the current Discord channel", CommandTriggerType.SLASH, CommandResponseType.TEXT, "MANAGE_CHANNELS", 3, listOf(CommandArgument("seconds", "Cooldown in seconds (0-21600)", CommandArgType.INTEGER.name, true)), "Slowmode updated."),
+        BuiltInCommandBlueprint("lock", "Lock the current channel for @everyone", CommandTriggerType.SLASH, CommandResponseType.TEXT, "MANAGE_CHANNELS", 3, emptyList(), "Channel locked."),
+        BuiltInCommandBlueprint("unlock", "Unlock the current channel for @everyone", CommandTriggerType.SLASH, CommandResponseType.TEXT, "MANAGE_CHANNELS", 3, emptyList(), "Channel unlocked."),
+        BuiltInCommandBlueprint("unban", "Unban a user by Discord User ID", CommandTriggerType.SLASH, CommandResponseType.TEXT, "BAN_MEMBERS", 3, listOf(CommandArgument("user_id", "Discord User ID to unban", CommandArgType.STRING.name, true)), "Member unbanned."),
+        BuiltInCommandBlueprint("daily", "Claim your daily XP and Coins streak reward", CommandTriggerType.BOTH, CommandResponseType.EMBED, "EVERYONE", 5, emptyList(), "Daily reward claimed!"),
+        BuiltInCommandBlueprint("weekly", "Claim your weekly bonus XP and Coins chest", CommandTriggerType.BOTH, CommandResponseType.EMBED, "EVERYONE", 5, emptyList(), "Weekly reward claimed!"),
+        BuiltInCommandBlueprint("badges", "Inspect unlocked member achievement badges", CommandTriggerType.BOTH, CommandResponseType.EMBED, "EVERYONE", 5, emptyList(), "Achievement badges."),
+        BuiltInCommandBlueprint("backup", "Save an encrypted configuration backup snapshot for this bot", CommandTriggerType.SLASH, CommandResponseType.TEXT, "ADMINISTRATOR", 10, listOf(CommandArgument("note", "Backup snapshot label", CommandArgType.STRING.name, false)), "Configuration backup saved.")
     )
 }

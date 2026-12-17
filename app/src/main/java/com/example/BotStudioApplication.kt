@@ -6,7 +6,9 @@ import com.example.data.local.BotStudioDatabase
 import com.example.data.repository.AdvancedModulesRepository
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BotStudioRepository
+import com.example.data.repository.UltimateFeaturesRepository
 import com.example.discord.DiscordRestClient
+import com.example.hosting.CloudHostingClient
 import com.example.runtime.AdvancedEventRouter
 import com.example.runtime.BotRuntimeEngine
 import com.example.runtime.CommandAndAutomationProcessor
@@ -30,11 +32,17 @@ class AppContainer(context: Context) {
         vault = tokenVault
     )
     val advancedRepository: AdvancedModulesRepository = AdvancedModulesRepository(database)
+    val ultimateRepository: UltimateFeaturesRepository = UltimateFeaturesRepository(
+        db = database,
+        vault = tokenVault
+    )
     val discordRestClient: DiscordRestClient = DiscordRestClient()
+    val cloudHostingClient: CloudHostingClient = CloudHostingClient()
     val musicEngine: LegalMusicPlayerEngine = LegalMusicPlayerEngine(discordRestClient)
     val advancedRouter: AdvancedEventRouter = AdvancedEventRouter(
         baseRepo = studioRepository,
         advRepo = advancedRepository,
+        ultimateRepo = ultimateRepository,
         restClient = discordRestClient,
         musicEngine = musicEngine
     )
@@ -46,6 +54,7 @@ class AppContainer(context: Context) {
     val runtimeEngine: BotRuntimeEngine = BotRuntimeEngine(
         appContext = appContext,
         repository = studioRepository,
+        ultimateRepository = ultimateRepository,
         restClient = discordRestClient,
         processor = processor,
         advancedRouter = advancedRouter

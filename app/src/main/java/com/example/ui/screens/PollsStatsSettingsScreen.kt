@@ -12,14 +12,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -492,6 +501,187 @@ fun BotSettingsPermissionsScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Export Production Node.js / discord.js Bundle")
                 }
+            }
+        }
+        item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+}
+
+/**
+ * Primary Tab 5 ("Settings") Hub: Theme, Account/Vault, VIP Plans, API Keys & Backups,
+ * 24/7 Cloud Hosting, Live Console, Connected Servers, and Bot Role Hierarchy.
+ */
+@Composable
+fun StudioSettingsHubScreen(
+    activeBot: BotProjectEntity?,
+    credential: BotCredentialEntity?,
+    isDarkTheme: Boolean,
+    activePlanTier: String,
+    isBusy: Boolean,
+    onToggleDarkTheme: () -> Unit,
+    onOpenSection: (StudioDashboardSection) -> Unit,
+    onOpenRuntimeConsole: () -> Unit,
+    onOpenServers: () -> Unit,
+    onOpenWizard: () -> Unit,
+    onExportNodeJs: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            SectionHeader(
+                title = "Studio Settings & Account",
+                subtitle = "Manage appearance, VIP hosting plans, scoped SHA-256 API keys, encrypted credentials, and Docker exports."
+            )
+        }
+
+        item {
+            StudioCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(
+                            imageVector = if (isDarkTheme) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text("Dark Theme", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (isDarkTheme) "Discord Midnight Palette Active" else "Clean Light Studio Palette Active",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = isDarkTheme,
+                        onCheckedChange = { onToggleDarkTheme() },
+                        modifier = Modifier.testTag("settings_dark_theme_switch")
+                    )
+                }
+            }
+        }
+
+        item {
+            StudioCard {
+                Text("Cloud, Account & Developer Access", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onOpenSection(StudioDashboardSection.VIP_MEMBERSHIP) },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_vip_btn")
+                    ) {
+                        Icon(Icons.Rounded.WorkspacePremium, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("VIP ($activePlanTier)")
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenSection(StudioDashboardSection.API_ACCESS) },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_api_btn")
+                    ) {
+                        Icon(Icons.Rounded.Key, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("API & Backups")
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onOpenSection(StudioDashboardSection.CLOUD_HOSTING) },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_cloud_btn")
+                    ) {
+                        Icon(Icons.Rounded.Cloud, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("24/7 Cloud")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenRuntimeConsole,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_console_btn")
+                    ) {
+                        Icon(Icons.Rounded.Terminal, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Console")
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onOpenServers,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_servers_btn")
+                    ) {
+                        Icon(Icons.Rounded.Dns, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Servers")
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenSection(StudioDashboardSection.ANALYTICS) },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_analytics_btn")
+                    ) {
+                        Icon(Icons.Rounded.Analytics, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Analytics")
+                    }
+                }
+            }
+        }
+
+        item {
+            StudioCard {
+                Text("Active Bot Security & Deployment", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    if (activeBot == null) "No active bot selected yet."
+                    else if (credential != null) "${activeBot.name} • @${credential.verifiedUsername} (AES-256-GCM Keystore Sealed)"
+                    else "${activeBot.name} • Discord bot token not connected yet",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onOpenWizard,
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) { Text("Bot Setup Wizard") }
+                    OutlinedButton(
+                        onClick = { onOpenSection(StudioDashboardSection.BOT_SETTINGS) },
+                        enabled = activeBot != null,
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Security, contentDescription = null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Permissions")
+                    }
+                }
+                if (activeBot != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = onExportNodeJs,
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_export_bundle_btn")
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Export Docker + Node.js Package (ZIP)")
+                    }
+                }
+            }
+        }
+
+        item {
+            OutlinedButton(
+                onClick = onSignOut,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_sign_out_btn")
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Sign Out of Studio Workspace")
             }
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }

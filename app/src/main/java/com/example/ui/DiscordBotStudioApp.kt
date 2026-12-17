@@ -22,20 +22,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -80,11 +81,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.StudioDashboardSection
+import com.example.ui.screens.BotControlCenterScreen
 import com.example.ui.screens.BotCreationWizardScreen
+import com.example.ui.screens.CommandBuilderScreen
 import com.example.ui.screens.LocalAuthScreen
 import com.example.ui.screens.ModulesDirectoryScreen
 import com.example.ui.screens.RuntimeConsoleScreen
 import com.example.ui.screens.ServerManagementScreen
+import com.example.ui.screens.StudioSettingsHubScreen
 import com.example.ui.screens.iconForSection
 import com.example.ui.theme.DiscordBotStudioTheme
 import kotlinx.coroutines.launch
@@ -95,11 +99,11 @@ private enum class StudioNavRoot(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    OVERVIEW("overview", "Overview", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard),
+    HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
+    BOT("bot", "Bot", Icons.Rounded.SmartToy, Icons.Outlined.SmartToy),
+    COMMANDS("commands", "Commands", Icons.Rounded.Terminal, Icons.Outlined.Terminal),
     MODULES("modules", "Modules", Icons.Rounded.Apps, Icons.Outlined.Apps),
-    SERVERS("servers", "Servers", Icons.Rounded.Dns, Icons.Outlined.Dns),
-    RUNTIME("runtime", "Runtime", Icons.Rounded.Terminal, Icons.Outlined.Terminal),
-    ANALYTICS("analytics", "Analytics", Icons.Rounded.Analytics, Icons.Outlined.Analytics)
+    SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,13 +122,15 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
     val activeCommands by viewModel.activeCommands.collectAsStateWithLifecycle()
     val activeLogs by viewModel.activeLogs.collectAsStateWithLifecycle()
     val runtimeStates by viewModel.runtimeStates.collectAsStateWithLifecycle()
+    val vipSubscription by viewModel.vipSubscription.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val hasAccounts by viewModel.hasAccounts.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    var currentRoot by rememberSaveable { mutableStateOf(StudioNavRoot.OVERVIEW) }
+    var currentRoot by rememberSaveable { mutableStateOf(StudioNavRoot.HOME) }
     var activeModuleSection by rememberSaveable { mutableStateOf<StudioDashboardSection?>(null) }
+    var activeUtilityView by rememberSaveable { mutableStateOf<String?>(null) }
     var isWizardOpen by rememberSaveable { mutableStateOf(false) }
     var isWizardCreatingNew by rememberSaveable { mutableStateOf(false) }
     var showBotSwitcher by remember { mutableStateOf(false) }
@@ -155,13 +161,18 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
     }
 
     fun openSection(section: StudioDashboardSection) {
+        activeUtilityView = null
         when (section) {
             StudioDashboardSection.OVERVIEW -> {
-                currentRoot = StudioNavRoot.OVERVIEW
+                currentRoot = StudioNavRoot.HOME
                 activeModuleSection = null
             }
-            StudioDashboardSection.ANALYTICS -> {
-                currentRoot = StudioNavRoot.ANALYTICS
+            StudioDashboardSection.BOT_PROFILE -> {
+                currentRoot = StudioNavRoot.BOT
+                activeModuleSection = null
+            }
+            StudioDashboardSection.CUSTOM_COMMANDS -> {
+                currentRoot = StudioNavRoot.COMMANDS
                 activeModuleSection = null
             }
             else -> {
@@ -169,6 +180,12 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                 activeModuleSection = section
             }
         }
+        scope.launch { drawerState.close() }
+    }
+
+    fun openUtilityView(viewKey: String) {
+        activeModuleSection = null
+        activeUtilityView = viewKey
         scope.launch { drawerState.close() }
     }
 
@@ -209,13 +226,15 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
             return@DiscordBotStudioTheme
         }
 
-        // Back button closes drawer, exits deep module to Modules hub, or returns to Overview
+        // Back button closes drawer, exits utility/module overlay, or returns to Home
         if (drawerState.isOpen) {
             BackHandler { scope.launch { drawerState.close() } }
+        } else if (!isWizardOpen && activeUtilityView != null) {
+            BackHandler { activeUtilityView = null }
         } else if (!isWizardOpen && activeModuleSection != null) {
             BackHandler { activeModuleSection = null }
-        } else if (!isWizardOpen && currentRoot != StudioNavRoot.OVERVIEW) {
-            BackHandler { currentRoot = StudioNavRoot.OVERVIEW }
+        } else if (!isWizardOpen && currentRoot != StudioNavRoot.HOME) {
+            BackHandler { currentRoot = StudioNavRoot.HOME }
         }
 
         ModalNavigationDrawer(
@@ -235,13 +254,39 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                         )
                         Text(
-                            text = "19 Modular Discord Bot Sections",
+                            text = "Bot Control, Cloud Hosting & Modules",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 20.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         HorizontalDivider()
+
+                        Text(
+                            text = "DEVELOPER TOOLS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Live Runtime Console") },
+                            selected = activeUtilityView == "RUNTIME_CONSOLE",
+                            onClick = { openUtilityView("RUNTIME_CONSOLE") },
+                            icon = { Icon(Icons.Rounded.Terminal, contentDescription = "Live Runtime Console") },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_runtime_console")
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Connected Servers") },
+                            selected = activeUtilityView == "CONNECTED_SERVERS",
+                            onClick = { openUtilityView("CONNECTED_SERVERS") },
+                            icon = { Icon(Icons.Rounded.Dns, contentDescription = "Connected Servers") },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_connected_servers")
+                        )
 
                         val grouped = remember { StudioDashboardSection.entries.groupBy { it.group } }
                         grouped.forEach { (groupName, sections) ->
@@ -253,9 +298,12 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                             )
                             sections.forEach { sec ->
-                                val isSelected = (sec == StudioDashboardSection.OVERVIEW && currentRoot == StudioNavRoot.OVERVIEW) ||
-                                    (sec == StudioDashboardSection.ANALYTICS && currentRoot == StudioNavRoot.ANALYTICS) ||
-                                    (currentRoot == StudioNavRoot.MODULES && activeModuleSection == sec)
+                                val isSelected = activeUtilityView == null && (
+                                    (sec == StudioDashboardSection.OVERVIEW && currentRoot == StudioNavRoot.HOME) ||
+                                        (sec == StudioDashboardSection.BOT_PROFILE && currentRoot == StudioNavRoot.BOT) ||
+                                        (sec == StudioDashboardSection.CUSTOM_COMMANDS && currentRoot == StudioNavRoot.COMMANDS) ||
+                                        (currentRoot == StudioNavRoot.MODULES && activeModuleSection == sec)
+                                    )
                                 NavigationDrawerItem(
                                     label = { Text(sec.title) },
                                     selected = isSelected,
@@ -279,6 +327,13 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     topBar = {
                         if (!isWizardOpen) {
+                            val topTitle = when (activeUtilityView) {
+                                "RUNTIME_CONSOLE" -> "Live Runtime Console"
+                                "CONNECTED_SERVERS" -> "Connected Servers"
+                                else -> activeModuleSection?.title
+                                    ?: activeBot?.name
+                                    ?: stringResource(R.string.app_name)
+                            }
                             TopAppBar(
                                 colors = TopAppBarDefaults.topAppBarColors(
                                     containerColor = MaterialTheme.colorScheme.background
@@ -288,7 +343,7 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                         onClick = { scope.launch { drawerState.open() } },
                                         modifier = Modifier.testTag("open_modules_drawer")
                                     ) {
-                                        Icon(Icons.Rounded.Menu, contentDescription = "Open 19-module dashboard menu")
+                                        Icon(Icons.Rounded.Menu, contentDescription = "Open studio navigation menu")
                                     }
                                 },
                                 title = {
@@ -298,15 +353,13 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                             modifier = Modifier.testTag("top_bot_switcher")
                                         ) {
                                             Text(
-                                                text = activeModuleSection?.title
-                                                    ?: activeBot?.name
-                                                    ?: stringResource(R.string.app_name),
+                                                text = topTitle,
                                                 style = MaterialTheme.typography.titleLarge,
                                                 color = MaterialTheme.colorScheme.onBackground,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            if (bots.size > 1 && activeModuleSection == null) {
+                                            if (bots.size > 1 && activeModuleSection == null && activeUtilityView == null) {
                                                 Icon(
                                                     Icons.Rounded.KeyboardArrowDown,
                                                     contentDescription = "Switch active bot",
@@ -371,10 +424,11 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                         if (!isWizardOpen && !useNavigationRail) {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                                 StudioNavRoot.entries.forEach { tab ->
-                                    val selected = currentRoot == tab
+                                    val selected = activeUtilityView == null && currentRoot == tab
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = {
+                                            activeUtilityView = null
                                             currentRoot = tab
                                             if (tab != StudioNavRoot.MODULES) activeModuleSection = null
                                             else if (selected) activeModuleSection = null
@@ -385,7 +439,7 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                                 contentDescription = tab.label
                                             )
                                         },
-                                        label = { Text(tab.label) },
+                                        label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                         modifier = Modifier.testTag("nav_${tab.route}")
                                     )
                                 }
@@ -402,10 +456,11 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                             NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 StudioNavRoot.entries.forEach { tab ->
-                                    val selected = currentRoot == tab
+                                    val selected = activeUtilityView == null && currentRoot == tab
                                     NavigationRailItem(
                                         selected = selected,
                                         onClick = {
+                                            activeUtilityView = null
                                             currentRoot = tab
                                             if (tab != StudioNavRoot.MODULES) activeModuleSection = null
                                             else if (selected) activeModuleSection = null
@@ -450,9 +505,40 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                     onStartBot = { startBotWithNotificationCheck(it) },
                                     onExportNodeJs = viewModel::exportNodeJsBundle
                                 )
+                            } else if (activeUtilityView == "RUNTIME_CONSOLE") {
+                                RuntimeConsoleScreen(
+                                    bot = activeBot,
+                                    credential = activeCredential,
+                                    runtime = activeBot?.let { runtimeStates[it.id] },
+                                    logs = activeLogs,
+                                    isBusy = isBusy,
+                                    onStartBot = { activeBot?.let { startBotWithNotificationCheck(it.id) } },
+                                    onStopBot = { activeBot?.let { viewModel.stopBot(it.id) } },
+                                    onRestartBot = { activeBot?.let { viewModel.restartBot(it.id) } },
+                                    onSyncSlashCommands = { activeBot?.let { viewModel.syncSlashCommandsToDiscord(it.id) } },
+                                    onExportNodeJs = { activeBot?.let { viewModel.exportNodeJsBundle(it.id) } },
+                                    onClearLogs = { activeBot?.let { viewModel.clearBotLogs(it.id) } },
+                                    onOpenWizard = {
+                                        isWizardCreatingNew = activeBot == null
+                                        isWizardOpen = true
+                                    }
+                                )
+                            } else if (activeUtilityView == "CONNECTED_SERVERS") {
+                                ServerManagementScreen(
+                                    bot = activeBot,
+                                    credential = activeCredential,
+                                    servers = activeServers,
+                                    isBusy = isBusy,
+                                    onSyncServers = { activeBot?.let { viewModel.syncDiscordServers(it.id) } },
+                                    onUpdateServer = viewModel::updateServerConfig,
+                                    onOpenWizard = {
+                                        isWizardCreatingNew = activeBot == null
+                                        isWizardOpen = true
+                                    }
+                                )
                             } else {
                                 when (currentRoot) {
-                                    StudioNavRoot.OVERVIEW -> RenderDashboardSection(
+                                    StudioNavRoot.HOME -> RenderDashboardSection(
                                         section = StudioDashboardSection.OVERVIEW,
                                         viewModel = viewModel,
                                         activeBot = activeBot,
@@ -464,8 +550,61 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                         onOpenModulesDirectory = {
                                             currentRoot = StudioNavRoot.MODULES
                                             activeModuleSection = null
-                                        }
+                                        },
+                                        onNavigateSection = { openSection(it) }
                                     )
+
+                                    StudioNavRoot.BOT -> BotControlCenterScreen(
+                                        bot = activeBot,
+                                        credential = activeCredential,
+                                        runtime = activeBot?.let { runtimeStates[it.id] },
+                                        isBusy = isBusy,
+                                        focusPresenceOnly = false,
+                                        onStartBot = { startBotWithNotificationCheck(it) },
+                                        onStopBot = viewModel::stopBot,
+                                        onRestartBot = viewModel::restartBot,
+                                        onSaveAndSyncProfile = { bot, name, desc, prefix, avData, banData, localAv, localBan ->
+                                            viewModel.updateBotProfileAndSyncDiscord(
+                                                bot = bot,
+                                                newName = name,
+                                                newDescription = desc,
+                                                newPrefix = prefix,
+                                                avatarDataUri = avData,
+                                                bannerDataUri = banData,
+                                                localAvatarUri = localAv,
+                                                localBannerUri = localBan,
+                                                pushToDiscordApi = true
+                                            )
+                                        },
+                                        onUpdatePresenceLive = viewModel::updateBotPresenceLive,
+                                        onOpenWizard = {
+                                            isWizardCreatingNew = activeBot == null
+                                            isWizardOpen = true
+                                        },
+                                        onOpenCloudHosting = { openSection(StudioDashboardSection.CLOUD_HOSTING) }
+                                    )
+
+                                    StudioNavRoot.COMMANDS -> {
+                                        val bot = activeBot
+                                        if (bot == null) {
+                                            EmptyBotModulePrompt(
+                                                sectionTitle = "Command Builder",
+                                                onCreateClick = {
+                                                    isWizardCreatingNew = true
+                                                    isWizardOpen = true
+                                                }
+                                            )
+                                        } else {
+                                            CommandBuilderScreen(
+                                                bot = bot,
+                                                commands = activeCommands,
+                                                isBusy = isBusy,
+                                                onSaveCommand = viewModel::saveCommand,
+                                                onDeleteCommand = { cid, cname -> viewModel.deleteCommand(bot.id, cid, cname) },
+                                                onSyncSlashCommands = { viewModel.syncSlashCommandsToDiscord(bot.id) }
+                                            )
+                                        }
+                                    }
 
                                     StudioNavRoot.MODULES -> {
                                         val selectedMod = activeModuleSection
@@ -484,55 +623,28 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                                     isWizardCreatingNew = createNew
                                                     isWizardOpen = true
                                                 },
-                                                onOpenModulesDirectory = { activeModuleSection = null }
+                                                onOpenModulesDirectory = { activeModuleSection = null },
+                                                onNavigateSection = { openSection(it) }
                                             )
                                         }
                                     }
 
-                                    StudioNavRoot.SERVERS -> ServerManagementScreen(
-                                        bot = activeBot,
-                                        credential = activeCredential,
-                                        servers = activeServers,
-                                        isBusy = isBusy,
-                                        onSyncServers = { activeBot?.let { viewModel.syncDiscordServers(it.id) } },
-                                        onUpdateServer = viewModel::updateServerConfig,
-                                        onOpenWizard = {
-                                            isWizardCreatingNew = activeBot == null
-                                            isWizardOpen = true
-                                        }
-                                    )
-
-                                    StudioNavRoot.RUNTIME -> RuntimeConsoleScreen(
-                                        bot = activeBot,
-                                        credential = activeCredential,
-                                        runtime = activeBot?.let { runtimeStates[it.id] },
-                                        logs = activeLogs,
-                                        isBusy = isBusy,
-                                        onStartBot = { activeBot?.let { startBotWithNotificationCheck(it.id) } },
-                                        onStopBot = { activeBot?.let { viewModel.stopBot(it.id) } },
-                                        onRestartBot = { activeBot?.let { viewModel.restartBot(it.id) } },
-                                        onSyncSlashCommands = { activeBot?.let { viewModel.syncSlashCommandsToDiscord(it.id) } },
-                                        onExportNodeJs = { activeBot?.let { viewModel.exportNodeJsBundle(it.id) } },
-                                        onClearLogs = { activeBot?.let { viewModel.clearBotLogs(it.id) } },
-                                        onOpenWizard = {
-                                            isWizardCreatingNew = activeBot == null
-                                            isWizardOpen = true
-                                        }
-                                    )
-
-                                    StudioNavRoot.ANALYTICS -> RenderDashboardSection(
-                                        section = StudioDashboardSection.ANALYTICS,
-                                        viewModel = viewModel,
+                                    StudioNavRoot.SETTINGS -> StudioSettingsHubScreen(
                                         activeBot = activeBot,
-                                        onStartBot = { startBotWithNotificationCheck(it) },
-                                        onOpenWizard = { createNew ->
-                                            isWizardCreatingNew = createNew
+                                        credential = activeCredential,
+                                        isDarkTheme = session.isDarkTheme,
+                                        activePlanTier = vipSubscription?.planTier ?: "FREE",
+                                        isBusy = isBusy,
+                                        onToggleDarkTheme = viewModel::toggleDarkTheme,
+                                        onOpenSection = { openSection(it) },
+                                        onOpenRuntimeConsole = { openUtilityView("RUNTIME_CONSOLE") },
+                                        onOpenServers = { openUtilityView("CONNECTED_SERVERS") },
+                                        onOpenWizard = {
+                                            isWizardCreatingNew = activeBot == null
                                             isWizardOpen = true
                                         },
-                                        onOpenModulesDirectory = {
-                                            currentRoot = StudioNavRoot.MODULES
-                                            activeModuleSection = null
-                                        }
+                                        onExportNodeJs = { activeBot?.let { viewModel.exportNodeJsBundle(it.id) } },
+                                        onSignOut = viewModel::signOut
                                     )
                                 }
                             }

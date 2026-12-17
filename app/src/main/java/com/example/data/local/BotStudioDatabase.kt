@@ -34,9 +34,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PollEntity::class,
         SuggestionEntity::class,
         PermissionProfileEntity::class,
-        ServerModuleConfigEntity::class
+        ServerModuleConfigEntity::class,
+        TempBanEntity::class,
+        RewardProgressEntity::class,
+        ConfigBackupEntity::class,
+        HostingPlanEntity::class,
+        VipSubscriptionEntity::class,
+        CloudDeploymentEntity::class,
+        StudioApiKeyEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class BotStudioDatabase : RoomDatabase() {
@@ -57,6 +64,11 @@ abstract class BotStudioDatabase : RoomDatabase() {
     abstract fun ticketDao(): TicketDao
     abstract fun engagementDao(): EngagementDao
     abstract fun permissionModuleDao(): PermissionModuleDao
+    abstract fun tempBanDao(): TempBanDao
+    abstract fun rewardProgressDao(): RewardProgressDao
+    abstract fun configBackupDao(): ConfigBackupDao
+    abstract fun hostingAndVipDao(): HostingAndVipDao
+    abstract fun studioApiKeyDao(): StudioApiKeyDao
 
     companion object {
         private const val DATABASE_NAME = "discord_bot_studio.db"
@@ -300,6 +312,145 @@ abstract class BotStudioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE bot_projects ADD COLUMN bannerUri TEXT")
+                db.execSQL("ALTER TABLE bot_projects ADD COLUMN uptimeAlertEnabled INTEGER NOT NULL DEFAULT 1")
+
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN antiInviteEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN maxMentionsPerMessage INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN antiDuplicateEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN antiCapsEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN capsThresholdPercent INTEGER NOT NULL DEFAULT 75")
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN antiEmojiSpamEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN maxEmojisPerMessage INTEGER NOT NULL DEFAULT 10")
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN minAccountAgeDays INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE moderation_configs ADD COLUMN punishmentAction TEXT NOT NULL DEFAULT 'DELETE_WARN'")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS temp_bans (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        botId INTEGER NOT NULL,
+                        guildId TEXT NOT NULL,
+                        targetUserId TEXT NOT NULL,
+                        targetUsername TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        expiresAt INTEGER NOT NULL,
+                        unbanned INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        FOREIGN KEY(botId) REFERENCES bot_projects(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temp_bans_botId ON temp_bans(botId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temp_bans_expiresAt ON temp_bans(expiresAt)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS reward_progress (
+                        botId INTEGER NOT NULL,
+                        guildId TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        username TEXT NOT NULL,
+                        coins INTEGER NOT NULL,
+                        streakDays INTEGER NOT NULL,
+                        lastDailyClaimMs INTEGER NOT NULL,
+                        lastWeeklyClaimMs INTEGER NOT NULL,
+                        badgesCsv TEXT NOT NULL,
+                        PRIMARY KEY(botId, guildId, userId),
+                        FOREIGN KEY(botId) REFERENCES bot_projects(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reward_progress_botId ON reward_progress(botId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS config_backups (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        botId INTEGER NOT NULL,
+                        reason TEXT NOT NULL,
+                        snapshotJson TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        FOREIGN KEY(botId) REFERENCES bot_projects(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_config_backups_botId ON config_backups(botId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_config_backups_createdAt ON config_backups(createdAt)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS hosting_plans (
+                        tierCode TEXT PRIMARY KEY NOT NULL,
+                        displayName TEXT NOT NULL,
+                        monthlyPriceUsd REAL NOT NULL,
+                        maxBots INTEGER NOT NULL,
+                        cpuMillis INTEGER NOT NULL,
+                        ramMb INTEGER NOT NULL,
+                        storageMb INTEGER NOT NULL,
+                        networkBandwidthMb INTEGER NOT NULL,
+                        apiDailyLimit INTEGER NOT NULL,
+                        cloud24x7Included INTEGER NOT NULL,
+                        customBrandingIncluded INTEGER NOT NULL,
+                        prioritySupport INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS vip_subscriptions (
+                        ownerUserId INTEGER PRIMARY KEY NOT NULL,
+                        planTier TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        expiresAt INTEGER,
+                        updatedAt INTEGER NOT NULL,
+                        FOREIGN KEY(ownerUserId) REFERENCES users(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS cloud_deployments (
+                        botId INTEGER PRIMARY KEY NOT NULL,
+                        hostingEndpointUrl TEXT NOT NULL,
+                        encryptedApiSecretBase64 TEXT NOT NULL,
+                        apiSecretIvBase64 TEXT NOT NULL,
+                        maskedApiSecret TEXT NOT NULL,
+                        remoteDeploymentId TEXT NOT NULL,
+                        region TEXT NOT NULL,
+                        planTier TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        cpuUsagePercent REAL NOT NULL,
+                        ramUsageMb INTEGER NOT NULL,
+                        storageUsageMb INTEGER NOT NULL,
+                        networkUsageMb INTEGER NOT NULL,
+                        autoRecoveryEnabled INTEGER NOT NULL,
+                        maxRestartsPerHour INTEGER NOT NULL,
+                        restartCount INTEGER NOT NULL,
+                        lastRestartAt INTEGER,
+                        restartHistoryJson TEXT NOT NULL,
+                        healthCheckUrl TEXT NOT NULL,
+                        envVarsJson TEXT NOT NULL,
+                        lastError TEXT,
+                        lastSyncedAt INTEGER,
+                        FOREIGN KEY(botId) REFERENCES bot_projects(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS studio_api_keys (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        ownerUserId INTEGER NOT NULL,
+                        label TEXT NOT NULL,
+                        keyPrefix TEXT NOT NULL,
+                        keyHashSha256 TEXT NOT NULL,
+                        scopesCsv TEXT NOT NULL,
+                        hourlyLimit INTEGER NOT NULL,
+                        usedThisHour INTEGER NOT NULL,
+                        windowStartMs INTEGER NOT NULL,
+                        revoked INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        FOREIGN KEY(ownerUserId) REFERENCES users(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_studio_api_keys_ownerUserId ON studio_api_keys(ownerUserId)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_studio_api_keys_keyHashSha256 ON studio_api_keys(keyHashSha256)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: BotStudioDatabase? = null
 
@@ -310,7 +461,7 @@ abstract class BotStudioDatabase : RoomDatabase() {
                     BotStudioDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

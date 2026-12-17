@@ -7,6 +7,7 @@ import com.example.data.local.AnalyticsEventEntity
 import com.example.data.local.BotProjectEntity
 import com.example.data.model.AutomationTriggerType
 import com.example.data.repository.BotStudioRepository
+import com.example.data.repository.UltimateFeaturesRepository
 import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +55,7 @@ data class BotRuntimeSnapshot(
 class BotRuntimeEngine(
     private val appContext: Context,
     private val repository: BotStudioRepository,
+    private val ultimateRepository: UltimateFeaturesRepository,
     private val restClient: DiscordRestClient,
     private val processor: CommandAndAutomationProcessor,
     private val advancedRouter: AdvancedEventRouter
@@ -150,6 +152,31 @@ class BotRuntimeEngine(
         }
     }
 
+    /**
+     * Pushes live presence & activity (OP 3) immediately over the active Gateway WebSocket.
+     */
+    fun sendLivePresenceUpdate(bot: BotProjectEntity) {
+        val session = activeSockets[bot.id] ?: return
+        val ws = session.webSocket ?: return
+        scope.launch {
+            val activityObj = JSONObject().apply {
+                put("name", bot.activityText.ifBlank { "Discord Bot Studio" }.take(128))
+                put("type", bot.activityType)
+            }
+            val payload = JSONObject().apply {
+                put("op", 3)
+                put("d", JSONObject().apply {
+                    put("since", JSONObject.NULL)
+                    put("activities", JSONArray().put(activityObj))
+                    put("status", bot.presenceStatus)
+                    put("afk", false)
+                })
+            }
+            ws.send(payload.toString())
+            repository.logActivity(bot.id, "GATEWAY", "PRESENCE", "Updated live presence: ${bot.presenceStatus} • ${bot.activityText}")
+        }
+    }
+
     private suspend fun stopInternal(botId: Long, logStop: Boolean) {
         val existing = activeSockets.remove(botId)
         if (existing != null) {
@@ -210,6 +237,9 @@ class BotRuntimeEngine(
                         it.copy(status = RuntimeConnectionStatus.ERROR, lastError = msg, startedAtMs = null)
                     }
                     activeSockets.remove(bot.id)
+                    if (bot.uptimeAlertEnabled) {
+                        repository.logActivity(bot.id, "ERROR", "UPTIME_ALERT", "Uptime Alert: '${bot.name}' lost Gateway connection ($msg)")
+                    }
                     stopForegroundServiceIfIdle()
                 }
             }
@@ -401,11 +431,26 @@ class BotRuntimeEngine(
     private fun startScheduledAutomationLoop(bot: BotProjectEntity, rawToken: String, session: ActiveSession) {
         session.schedulerJob?.cancel()
         session.schedulerJob = scope.launch {
+            var tickCount = 0
             while (isActive && !session.intentionallyStopped) {
                 delay(60_000L)
+                tickCount++
                 val latestBot = repository.getBot(bot.id) ?: continue
                 processor.triggerScheduledAutomations(latestBot, rawToken)
                 advancedRouter.checkAndFinishExpiredGiveaways(latestBot, rawToken)
+                // Check expired TempBans for automatic unban (#4)
+                val expiredBans = ultimateRepository.getPendingExpiredUnbans(latestBot.id)
+                for (ban in expiredBans) {
+                    val res = restClient.unbanMember(rawToken, ban.guildId, ban.targetUserId, "Temporary ban expired")
+                    if (res is DiscordApiResult.Success || (res is DiscordApiResult.Failure && res.code == 404)) {
+                        ultimateRepository.markTempBanUnbanned(ban.id)
+                        repository.logActivity(latestBot.id, "AUDIT", "MODERATION", "Automatically unbanned user ${ban.targetUserId} after tempban expiry.")
+                    }
+                }
+                // Automated periodic configuration backup every 360 minutes (#90)
+                if (tickCount % 360 == 0) {
+                    ultimateRepository.createBotBackupSnapshot(latestBot.id, "Scheduled 6h Auto-Backup")
+                }
             }
         }
     }
