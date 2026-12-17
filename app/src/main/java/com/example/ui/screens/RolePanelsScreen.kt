@@ -78,7 +78,11 @@ fun RolePanelsScreen(
     var newRoleName by remember { mutableStateOf("") }
 
     val availableChannels = remember(servers) {
-        servers.flatMap { srv -> StudioJson.decodeChannels(srv.channelsJson).map { srv.guildId to it } }
+        servers.flatMap { srv ->
+            StudioJson.decodeChannels(srv.channelsJson)
+                .filter { it.type == 0 || it.type == 5 }
+                .map { srv.guildId to it }
+        }
     }
     val availableRoles = remember(servers) {
         servers.flatMap { srv -> StudioJson.decodeRoles(srv.rolesJson) }

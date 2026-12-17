@@ -135,7 +135,9 @@ object AdvancedBuiltInCommandsCatalog {
         BuiltInCommandBlueprint("rules", "Display the server's configured rules embed", CommandTriggerType.BOTH, CommandResponseType.EMBED, "EVERYONE", 10, emptyList(), "Server rules."),
         BuiltInCommandBlueprint("ticket", "Open a private support ticket channel", CommandTriggerType.SLASH, CommandResponseType.EMBED, "EVERYONE", 15, listOf(CommandArgument("reason", "How can staff help?", CommandArgType.STRING.name, true)), "Support ticket created."),
         // All 17 Music Bot Slash Commands (Legally compliant sources)
-        BuiltInCommandBlueprint("play", "Play a direct legal HTTPS audio stream or lookup Spotify metadata", CommandTriggerType.BOTH, CommandResponseType.EMBED, "EVERYONE", 2, listOf(CommandArgument("query", "Direct HTTPS MP3/OGG/stream URL or Spotify link", CommandArgType.STRING.name, true)), "Queued track."),
+        BuiltInCommandBlueprint("play", "Join your voice channel and play a song search or legal HTTPS audio stream", CommandTriggerType.BOTH, CommandResponseType.EMBED, "EVERYONE", 2, listOf(CommandArgument("query", "Song title/artist or direct HTTPS MP3/OGG/M4A/Radio URL", CommandArgType.STRING.name, true)), "Queued track."),
+        BuiltInCommandBlueprint("join", "Join your current Discord server voice channel", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 2, emptyList(), "Joined voice channel."),
+        BuiltInCommandBlueprint("leave", "Leave the active Discord server voice channel and stop music", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 2, emptyList(), "Left voice channel."),
         BuiltInCommandBlueprint("pause", "Pause the currently playing track", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 2, emptyList(), "Playback paused."),
         BuiltInCommandBlueprint("resume", "Resume paused music playback", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 2, emptyList(), "Playback resumed."),
         BuiltInCommandBlueprint("skip", "Skip to the next track in this server's queue", CommandTriggerType.BOTH, CommandResponseType.TEXT, "EVERYONE", 2, emptyList(), "Skipped track."),

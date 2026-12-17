@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class GuildMusicState(
     val guildId: String,
@@ -35,6 +36,7 @@ data class GuildMusicState(
     val positionSec: Int = 0,
     val durationSec: Int = 0,
     val connectedVoiceChannelId: String? = null,
+    val voiceStatus: DiscordVoiceStatus = DiscordVoiceStatus.DISCONNECTED,
     val lastError: String? = null
 )
 
@@ -44,9 +46,17 @@ sealed interface MusicSourceResolution {
     data class Unsupported(val reason: String) : MusicSourceResolution
 }
 
+sealed interface VcPlaybackResult {
+    data class Streaming(val state: GuildMusicState, val channelId: String) : VcPlaybackResult
+    data class Queued(val state: GuildMusicState, val position: Int) : VcPlaybackResult
+    data class DaveRequired(val state: GuildMusicState, val message: String) : VcPlaybackResult
+    data class Failed(val message: String) : VcPlaybackResult
+}
+
 /**
- * Legally compliant multi-guild Music Engine with real Android MediaPlayer playback for verified
- * direct HTTPS audio streams and official Spotify oEmbed metadata lookup.
+ * Legally compliant multi-guild Music Engine supporting:
+ * 1) Direct Discord Server Voice Channel streaming via Voice Gateway v8 + UDP AEAD (`aead_aes256_gcm_rtpsize`) + Concentus Opus.
+ * 2) Optional in-app Studio Phone Monitor via Android MediaPlayer / official YouTube IFrame Embed.
  * Never bypasses DRM or extracts unauthorized YouTube/Spotify audio streams.
  */
 class LegalMusicPlayerEngine(
@@ -55,6 +65,11 @@ class LegalMusicPlayerEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _guildQueues = MutableStateFlow<Map<String, GuildMusicState>>(emptyMap())
     val guildQueues: StateFlow<Map<String, GuildMusicState>> = _guildQueues.asStateFlow()
+
+    @Volatile
+    var voiceBridge: DiscordVoiceBridge? = null
+
+    private val voiceClients = ConcurrentHashMap<String, DiscordVoiceClient>()
 
     private var activeMediaPlayer: MediaPlayer? = null
     private var activeAudioGuildId: String? = null
@@ -65,11 +80,11 @@ class LegalMusicPlayerEngine(
     suspend fun resolveLegalSource(query: String, requestedBy: String): MusicSourceResolution {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
-            return MusicSourceResolution.Unsupported("Provide a direct legal HTTPS audio URL (MP3/OGG/WAV/Radio) or a Spotify link for metadata.")
+            return MusicSourceResolution.Unsupported("Provide a song search query or a direct legal HTTPS audio URL (MP3/OGG/M4A/WAV/Radio).")
         }
 
         val lower = trimmed.lowercase()
-        // Official YouTube & YouTube Music URLs -> played via official visible YouTube IFrame Embed + oEmbed metadata (no unauthorized stream extraction)
+        // Official YouTube & YouTube Music URLs -> Studio Preview Embed + oEmbed metadata (no unauthorized stream extraction)
         if (lower.contains("youtube.com") || lower.contains("youtu.be") || lower.contains("music.youtube.com")) {
             val videoId = extractYouTubeVideoId(trimmed)
                 ?: return MusicSourceResolution.Unsupported(
@@ -82,7 +97,7 @@ class LegalMusicPlayerEngine(
                     id = UUID.randomUUID().toString().take(8),
                     title = meta?.title?.takeIf { it.isNotBlank() } ?: "YouTube Track ($videoId)",
                     artist = meta?.author?.takeIf { it.isNotBlank() } ?: "YouTube",
-                    streamUrl = videoId, // Strictly validated 11-char video ID for official YouTube IFrame Embed
+                    streamUrl = videoId,
                     sourceType = "YOUTUBE_EMBED",
                     thumbnailUrl = meta?.thumbnailUrl?.takeIf { it.isNotBlank() }
                         ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
@@ -92,7 +107,7 @@ class LegalMusicPlayerEngine(
             )
         }
 
-        // Spotify links: official public oEmbed metadata ONLY (no stream extraction)
+        // Spotify links: official public oEmbed metadata ONLY (no DRM bypass)
         if (lower.contains("open.spotify.com/")) {
             val validUrl = EncryptedTokenVault.validateHttpsUrl(trimmed)
                 ?: return MusicSourceResolution.Unsupported("Invalid Spotify HTTPS URL.")
@@ -110,24 +125,47 @@ class LegalMusicPlayerEngine(
                 )
                 MusicSourceResolution.MetadataOnly(
                     track = track,
-                    notice = "Loaded official Spotify metadata for '${meta.title}'. Direct DRM stream extraction is intentionally blocked; supply a legal direct audio stream URL to play audio."
+                    notice = "Loaded official Spotify metadata for '${meta.title}'. Direct DRM extraction is disabled; search by song name or supply a direct HTTPS audio URL to stream in Discord VC."
                 )
             } else {
                 MusicSourceResolution.Unsupported("Could not fetch Spotify oEmbed metadata for that link.")
             }
         }
 
+        // Plain-text song search query (not an http/https URL) -> legal Apple iTunes Search API 30s AAC preview
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            val hit = restClient.searchLegalItunesPreview(trimmed)
+            return if (hit != null) {
+                MusicSourceResolution.PlayableTrack(
+                    MusicTrackSpec(
+                        id = UUID.randomUUID().toString().take(8),
+                        title = hit.title,
+                        artist = "${hit.artist} (30s Official Preview)",
+                        streamUrl = hit.previewUrl,
+                        sourceType = "ITUNES_PREVIEW",
+                        thumbnailUrl = hit.thumbnailUrl,
+                        durationSec = hit.durationSec,
+                        requestedBy = requestedBy
+                    )
+                )
+            } else {
+                MusicSourceResolution.Unsupported(
+                    "No legal audio stream found for '$trimmed'. Try another song title/artist or paste a direct HTTPS MP3/OGG/M4A/Radio URL."
+                )
+            }
+        }
+
         // Direct legal HTTPS audio stream validation
         val safeUrl = EncryptedTokenVault.validateHttpsUrl(trimmed)
-            ?: return MusicSourceResolution.Unsupported("Unsupported source. Only public HTTPS direct audio streams (MP3, OGG, WAV, AAC, OPUS, Radio) or official Spotify metadata links are permitted.")
+            ?: return MusicSourceResolution.Unsupported("Unsupported source. Only public HTTPS direct audio streams (MP3, OGG, M4A, WAV, AAC, OPUS, Radio) are permitted.")
 
         val looksLikeDirectAudio = supportedAudioExtensions.any { lower.substringBefore("?").endsWith(it) } ||
             lower.contains("stream") || lower.contains("radio") || lower.contains("archive.org/download") ||
-            lower.contains("soundhelix.com")
+            lower.contains("soundhelix.com") || lower.contains("itunes.apple.com")
 
         if (!looksLikeDirectAudio) {
             return MusicSourceResolution.Unsupported(
-                "URL does not look like a direct legal audio stream (.mp3, .ogg, .wav, .aac, .opus, or verified radio stream). Unauthorized scraping is not allowed."
+                "URL does not look like a direct legal audio stream (.mp3, .ogg, .m4a, .wav, .aac, .opus, or verified radio stream). Unauthorized scraping is not allowed."
             )
         }
 
@@ -151,16 +189,198 @@ class LegalMusicPlayerEngine(
         )
     }
 
+    /**
+     * Joins a Discord server Voice Channel (or reuses an active voice session in that channel)
+     * and streams the track directly into Discord via Voice Gateway v8 + UDP AEAD Opus.
+     * Never falls back to playing audio on the Android phone speakers.
+     */
+    suspend fun enqueueAndPlayInDiscordVc(
+        botId: Long,
+        guildId: String,
+        voiceChannelId: String,
+        track: MusicTrackSpec,
+        defaultVolume: Int = 75
+    ): VcPlaybackResult {
+        if (track.sourceType == "YOUTUBE_EMBED" || track.streamUrl.isBlank()) {
+            return VcPlaybackResult.Failed(
+                "YouTube links cannot be extracted into Discord voice audio due to YouTube Terms of Service. Type `/play <song name>` or pass a direct HTTPS MP3/OGG/M4A/Radio URL instead."
+            )
+        }
+
+        val existingState = _guildQueues.value[guildId] ?: GuildMusicState(guildId = guildId, volume = defaultVolume)
+        val existingClient = voiceClients[guildId]
+        val needsConnect = existingClient == null || !existingClient.isReady() || existingClient.channelId != voiceChannelId
+
+        if (needsConnect) {
+            when (val outcome = joinVoiceChannel(botId, guildId, voiceChannelId)) {
+                is VoiceConnectOutcome.Connected -> Unit
+                is VoiceConnectOutcome.DaveRequired -> {
+                    val errState = (_guildQueues.value[guildId] ?: existingState).copy(
+                        connectedVoiceChannelId = null,
+                        voiceStatus = DiscordVoiceStatus.DAVE_REQUIRED,
+                        isPlaying = false,
+                        lastError = outcome.message
+                    )
+                    setGuildState(guildId, errState)
+                    return VcPlaybackResult.DaveRequired(errState, outcome.message)
+                }
+                is VoiceConnectOutcome.Failed -> {
+                    val errState = (_guildQueues.value[guildId] ?: existingState).copy(
+                        voiceStatus = DiscordVoiceStatus.ERROR,
+                        isPlaying = false,
+                        lastError = outcome.message
+                    )
+                    setGuildState(guildId, errState)
+                    return VcPlaybackResult.Failed(outcome.message)
+                }
+            }
+        }
+
+        releaseMediaPlayer() // Never double-play locally on phone speakers while streaming to Discord VC
+
+        val current = _guildQueues.value[guildId] ?: existingState
+        return if (current.currentTrack == null) {
+            val updated = current.copy(
+                currentTrack = track,
+                isPlaying = true,
+                isPaused = false,
+                positionSec = 0,
+                durationSec = track.durationSec,
+                connectedVoiceChannelId = voiceChannelId,
+                voiceStatus = DiscordVoiceStatus.CONNECTED,
+                lastError = null
+            )
+            setGuildState(guildId, updated)
+            voiceClients[guildId]?.startStreamingTrack(track, updated.volume, updated.filter)
+            VcPlaybackResult.Streaming(updated, voiceChannelId)
+        } else {
+            val updated = current.copy(
+                queue = current.queue + track,
+                connectedVoiceChannelId = voiceChannelId,
+                voiceStatus = DiscordVoiceStatus.CONNECTED,
+                lastError = null
+            )
+            setGuildState(guildId, updated)
+            VcPlaybackResult.Queued(updated, updated.queue.size)
+        }
+    }
+
+    suspend fun joinVoiceChannel(
+        botId: Long,
+        guildId: String,
+        channelId: String
+    ): VoiceConnectOutcome {
+        val bridge = voiceBridge ?: return VoiceConnectOutcome.Failed("Bot voice bridge is unavailable.")
+        val existingClient = voiceClients[guildId]
+        if (existingClient != null && existingClient.isReady() && existingClient.channelId == channelId) {
+            return VoiceConnectOutcome.Connected(channelId)
+        }
+
+        updateGuildState(guildId) {
+            it.copy(voiceStatus = DiscordVoiceStatus.CONNECTING, lastError = null)
+        }
+        existingClient?.close()
+        voiceClients.remove(guildId)
+
+        val handshakeRes = bridge.joinVoiceChannel(botId, guildId, channelId)
+        val handshake = handshakeRes.getOrElse { err ->
+            val msg = err.message ?: "Unable to join voice channel #$channelId."
+            updateGuildState(guildId) {
+                it.copy(voiceStatus = DiscordVoiceStatus.ERROR, connectedVoiceChannelId = null, lastError = msg)
+            }
+            return VoiceConnectOutcome.Failed(msg)
+        }
+
+        val client = DiscordVoiceClient(
+            okHttpClient = restClient.okHttpClient,
+            guildId = guildId,
+            channelId = channelId,
+            onTrackFinished = { gid -> scope.launch { skip(gid) } },
+            onDurationKnown = { gid, durSec ->
+                updateGuildState(gid) { st -> st.copy(durationSec = durSec) }
+            },
+            onProgressSec = { gid, sec ->
+                updateGuildState(gid) { st -> st.copy(positionSec = sec) }
+            },
+            onStatusUpdate = { gid, status, errMsg ->
+                updateGuildState(gid) { st ->
+                    st.copy(
+                        voiceStatus = status,
+                        connectedVoiceChannelId = if (status == DiscordVoiceStatus.CONNECTED || status == DiscordVoiceStatus.CONNECTING) channelId else null,
+                        lastError = errMsg ?: if (status == DiscordVoiceStatus.CONNECTED) null else st.lastError
+                    )
+                }
+            }
+        )
+
+        val outcome = client.connect(handshake)
+        if (outcome is VoiceConnectOutcome.Connected) {
+            voiceClients[guildId] = client
+            updateGuildState(guildId) {
+                it.copy(
+                    connectedVoiceChannelId = channelId,
+                    voiceStatus = DiscordVoiceStatus.CONNECTED,
+                    lastError = null
+                )
+            }
+        } else {
+            client.close()
+            if (outcome is VoiceConnectOutcome.DaveRequired) {
+                runCatching { bridge.leaveVoiceChannel(botId, guildId) }
+            }
+        }
+        return outcome
+    }
+
+    suspend fun leaveVoiceChannel(botId: Long?, guildId: String) {
+        stop(guildId)
+        voiceClients.remove(guildId)?.close()
+        val resolvedBotId = botId ?: voiceBridge?.getActiveBotIdForGuild(guildId)
+        if (resolvedBotId != null) {
+            runCatching { voiceBridge?.leaveVoiceChannel(resolvedBotId, guildId) }
+        }
+        updateGuildState(guildId) {
+            it.copy(
+                connectedVoiceChannelId = null,
+                voiceStatus = DiscordVoiceStatus.DISCONNECTED
+            )
+        }
+    }
+
+    fun onVoiceDisconnected(guildId: String) {
+        voiceClients.remove(guildId)?.close()
+        updateGuildState(guildId) {
+            it.copy(
+                connectedVoiceChannelId = null,
+                voiceStatus = DiscordVoiceStatus.DISCONNECTED,
+                isPlaying = false,
+                isPaused = false
+            )
+        }
+    }
+
+    fun onBotRuntimeStopped(guildId: String) {
+        stop(guildId)
+        onVoiceDisconnected(guildId)
+    }
+
+    /**
+     * Local Studio Phone Monitor playback (when user explicitly selects "Phone Studio Monitor" inside MusicStudioScreen).
+     */
     fun enqueueAndPlay(guildId: String, track: MusicTrackSpec, defaultVolume: Int = 75): GuildMusicState {
         val current = _guildQueues.value[guildId] ?: GuildMusicState(guildId = guildId, volume = defaultVolume)
         val updated = if (current.currentTrack == null) {
-            current.copy(currentTrack = track, isPlaying = true, isPaused = false, positionSec = 0, lastError = null)
+            current.copy(currentTrack = track, isPlaying = true, isPaused = false, positionSec = 0, durationSec = track.durationSec, lastError = null)
         } else {
             current.copy(queue = current.queue + track, lastError = null)
         }
         setGuildState(guildId, updated)
         if (current.currentTrack == null) {
-            if (track.sourceType == "YOUTUBE_EMBED") {
+            val vcClient = voiceClients[guildId]
+            if (vcClient != null && vcClient.isReady() && track.sourceType != "YOUTUBE_EMBED" && track.streamUrl.isNotBlank()) {
+                releaseMediaPlayer()
+                vcClient.startStreamingTrack(track, updated.volume, updated.filter)
+            } else if (track.sourceType == "YOUTUBE_EMBED") {
                 releaseMediaPlayer()
             } else if (track.streamUrl.isNotBlank()) {
                 startRealAudioPlayback(guildId, track, updated.volume)
@@ -172,6 +392,7 @@ class LegalMusicPlayerEngine(
     fun pause(guildId: String): Boolean {
         val state = _guildQueues.value[guildId] ?: return false
         if (!state.isPlaying || state.isPaused) return false
+        voiceClients[guildId]?.takeIf { it.isReady() }?.pause()
         if (activeAudioGuildId == guildId) {
             runCatching { activeMediaPlayer?.pause() }
         }
@@ -182,7 +403,10 @@ class LegalMusicPlayerEngine(
     fun resume(guildId: String): Boolean {
         val state = _guildQueues.value[guildId] ?: return false
         if (state.currentTrack == null) return false
-        if (state.currentTrack.sourceType == "YOUTUBE_EMBED") {
+        val vcClient = voiceClients[guildId]
+        if (vcClient != null && vcClient.isReady() && state.currentTrack.sourceType != "YOUTUBE_EMBED") {
+            vcClient.resume()
+        } else if (state.currentTrack.sourceType == "YOUTUBE_EMBED") {
             releaseMediaPlayer()
         } else if (activeAudioGuildId == guildId) {
             runCatching { activeMediaPlayer?.start() }
@@ -221,10 +445,15 @@ class LegalMusicPlayerEngine(
             isPlaying = true,
             isPaused = false,
             positionSec = 0,
+            durationSec = nextTrack.durationSec,
             lastError = null
         )
         setGuildState(guildId, updated)
-        if (nextTrack.sourceType == "YOUTUBE_EMBED") {
+        val vcClient = voiceClients[guildId]
+        if (vcClient != null && vcClient.isReady() && nextTrack.sourceType != "YOUTUBE_EMBED" && nextTrack.streamUrl.isNotBlank()) {
+            releaseMediaPlayer()
+            vcClient.startStreamingTrack(nextTrack, updated.volume, updated.filter)
+        } else if (nextTrack.sourceType == "YOUTUBE_EMBED") {
             releaseMediaPlayer()
         } else if (nextTrack.streamUrl.isNotBlank()) {
             startRealAudioPlayback(guildId, nextTrack, updated.volume)
@@ -233,6 +462,7 @@ class LegalMusicPlayerEngine(
     }
 
     fun stop(guildId: String) {
+        voiceClients[guildId]?.stopStreamingOnly()
         if (activeAudioGuildId == guildId) {
             releaseMediaPlayer()
         }
@@ -254,6 +484,7 @@ class LegalMusicPlayerEngine(
         val clamped = level.coerceIn(0, 100)
         val prev = _guildQueues.value[guildId] ?: GuildMusicState(guildId = guildId)
         setGuildState(guildId, prev.copy(volume = clamped))
+        voiceClients[guildId]?.setVolume(clamped)
         if (activeAudioGuildId == guildId) {
             val scalar = clamped / 100f
             runCatching { activeMediaPlayer?.setVolume(scalar, scalar) }
@@ -307,9 +538,13 @@ class LegalMusicPlayerEngine(
         if (idx !in prev.queue.indices) return null
         val target = prev.queue[idx]
         val remaining = prev.queue.drop(idx + 1)
-        val updated = prev.copy(currentTrack = target, queue = remaining, isPlaying = true, isPaused = false, positionSec = 0)
+        val updated = prev.copy(currentTrack = target, queue = remaining, isPlaying = true, isPaused = false, positionSec = 0, durationSec = target.durationSec)
         setGuildState(guildId, updated)
-        if (target.sourceType == "YOUTUBE_EMBED") {
+        val vcClient = voiceClients[guildId]
+        if (vcClient != null && vcClient.isReady() && target.sourceType != "YOUTUBE_EMBED" && target.streamUrl.isNotBlank()) {
+            releaseMediaPlayer()
+            vcClient.startStreamingTrack(target, updated.volume, updated.filter)
+        } else if (target.sourceType == "YOUTUBE_EMBED") {
             releaseMediaPlayer()
         } else if (target.streamUrl.isNotBlank()) {
             startRealAudioPlayback(guildId, target, updated.volume)
@@ -321,6 +556,7 @@ class LegalMusicPlayerEngine(
         val prev = _guildQueues.value[guildId] ?: return false
         if (prev.currentTrack == null) return false
         val clamped = seconds.coerceAtLeast(0)
+        voiceClients[guildId]?.takeIf { it.isReady() }?.seekTo(clamped)
         if (activeAudioGuildId == guildId) {
             runCatching { activeMediaPlayer?.seekTo(clamped * 1000) }
         }
@@ -333,6 +569,7 @@ class LegalMusicPlayerEngine(
             .getOrDefault(MusicFilterPreset.NONE)
         val prev = _guildQueues.value[guildId] ?: GuildMusicState(guildId = guildId)
         setGuildState(guildId, prev.copy(filter = preset))
+        voiceClients[guildId]?.setFilter(preset)
         return preset
     }
 
@@ -362,7 +599,7 @@ class LegalMusicPlayerEngine(
                     setVolume(scalar, scalar)
                     setOnPreparedListener { mp ->
                         mp.start()
-                        val durSec = (mp.duration / 1000).coerceAtLeast(0)
+                        val durSec = (mp.duration / 1000).coerceAtLeast(track.durationSec)
                         _guildQueues.update { map ->
                             val cur = map[guildId] ?: GuildMusicState(guildId = guildId)
                             map + (guildId to cur.copy(isPlaying = true, isPaused = false, durationSec = durSec, lastError = null))
@@ -424,6 +661,13 @@ class LegalMusicPlayerEngine(
         _guildQueues.update { it + (guildId to state) }
     }
 
+    private fun updateGuildState(guildId: String, transform: (GuildMusicState) -> GuildMusicState) {
+        _guildQueues.update { current ->
+            val prev = current[guildId] ?: GuildMusicState(guildId = guildId)
+            current + (guildId to transform(prev))
+        }
+    }
+
     companion object {
         fun buildNowPlayingEmbedAndButtons(state: GuildMusicState): Pair<JSONObject, JSONArray> {
             val track = state.currentTrack
@@ -440,6 +684,9 @@ class LegalMusicPlayerEngine(
             val ytWatchLine = if (isYouTube && !track?.streamUrl.isNullOrBlank()) {
                 "\n**YouTube Player:** https://www.youtube.com/watch?v=${track!!.streamUrl}"
             } else ""
+            val vcLine = if (!state.connectedVoiceChannelId.isNullOrBlank() && state.voiceStatus == DiscordVoiceStatus.CONNECTED) {
+                "\n**Voice Channel:** 🔊 <#${state.connectedVoiceChannelId}> (Live Server Audio)"
+            } else ""
 
             val embed = JSONObject().apply {
                 put("title", if (state.isPaused) "⏸ Paused — ${track?.title ?: "Nothing Playing"}" else "🎵 Now Playing — ${track?.title ?: "Nothing Playing"}")
@@ -449,9 +696,9 @@ class LegalMusicPlayerEngine(
                         "**Artist / Channel:** ${track.artist}\n" +
                             "**Progress:** `$bar` `$timeLabel`\n" +
                             "**Volume:** ${state.volume}% • **Loop:** ${state.loopMode.label} • **Filter:** ${state.filter.label}\n" +
-                            "**Queue:** ${state.queue.size} upcoming • **Autoplay:** ${if (state.autoplay) "On" else "Off"}$ytWatchLine"
+                            "**Queue:** ${state.queue.size} upcoming • **Autoplay:** ${if (state.autoplay) "On" else "Off"}$vcLine$ytWatchLine"
                     } else {
-                        "Queue is empty. Use `/play <YouTube URL or HTTPS audio URL>` to start playing."
+                        "Queue is empty. Join a voice channel and run `/play <song name or HTTPS audio URL>`."
                     }
                 )
                 put("color", if (isYouTube) 0xFF0000 else 0x5865F2)

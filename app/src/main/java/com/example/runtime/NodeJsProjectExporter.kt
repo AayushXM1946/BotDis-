@@ -110,7 +110,11 @@ class NodeJsProjectExporter(private val context: Context) {
   },
   "dependencies": {
     "discord.js": "^14.16.3",
-    "@discordjs/voice": "^0.17.0",
+    "@discordjs/voice": "^0.18.0",
+    "@snazzah/davey": "^0.1.5",
+    "ffmpeg-static": "^5.2.0",
+    "libsodium-wrappers": "^0.7.15",
+    "prism-media": "^1.3.5",
     "dotenv": "^16.4.7"
   },
   "engines": {
@@ -167,6 +171,7 @@ HOSTING_REGION=us-east
                         put("responseBody", cmd.responseBody)
                         put("embedTitle", cmd.embedTitle)
                         put("embedColorHex", cmd.embedColorHex)
+                        put("arguments", JSONArray(cmd.argumentsJson.ifBlank { "[]" }))
                         put("pipeline", JSONObject(cmd.pipelineJson.ifBlank { "{}" }))
                     })
                 }
@@ -249,7 +254,16 @@ HOSTING_REGION=us-east
 
     private fun buildIndexJs(): String = """
 require('dotenv').config();
-const { Client, GatewayIntentBits, EmbedBuilder, REST, Routes, PermissionsBitField } = require('discord.js');
+const { Client, GatewayIntentBits, EmbedBuilder, REST, Routes } = require('discord.js');
+const {
+  joinVoiceChannel,
+  createAudioPlayer,
+  createAudioResource,
+  AudioPlayerStatus,
+  NoSubscriberBehavior,
+  entersState,
+  VoiceConnectionStatus
+} = require('@discordjs/voice');
 const config = require('./config.json');
 
 const token = process.env.DISCORD_BOT_TOKEN;
@@ -264,11 +278,92 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildMessageReactions
   ]
 });
+
+const ARG_TYPE_MAP = { STRING: 3, INTEGER: 4, BOOLEAN: 5, USER: 6, CHANNEL: 7, ROLE: 8 };
+const guildMusic = new Map();
+
+function getOrCreateQueue(guildId) {
+  let state = guildMusic.get(guildId);
+  if (!state) {
+    const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
+    state = {
+      guildId,
+      connection: null,
+      player,
+      current: null,
+      queue: [],
+      volume: config.music?.defaultVolume ?? 75,
+      loop: 'off',
+      paused: false
+    };
+    player.on(AudioPlayerStatus.Idle, () => {
+      advanceGuildQueue(guildId);
+    });
+    player.on('error', (err) => {
+      console.error('Voice AudioPlayer error:', err.message);
+      advanceGuildQueue(guildId);
+    });
+    guildMusic.set(guildId, state);
+  }
+  return state;
+}
+
+function advanceGuildQueue(guildId) {
+  const state = guildMusic.get(guildId);
+  if (!state) return null;
+  const finished = state.current;
+  let next = null;
+  if (state.loop === 'track' && finished) {
+    next = finished;
+  } else if (state.queue.length > 0) {
+    next = state.queue.shift();
+    if (state.loop === 'queue' && finished) state.queue.push(finished);
+  } else if (state.loop === 'queue' && finished) {
+    next = finished;
+  }
+  state.current = next;
+  state.paused = false;
+  if (!next) {
+    state.player.stop(true);
+    return null;
+  }
+  const resource = createAudioResource(next.streamUrl, { inlineVolume: true });
+  resource.volume?.setVolume(Math.max(0, Math.min(1, state.volume / 100)));
+  state.player.play(resource);
+  return next;
+}
+
+async function resolveLegalAudio(query, requestedBy) {
+  const q = String(query || '').trim();
+  if (!q) return { error: 'Provide a song name or a direct HTTPS audio URL.' };
+  const lower = q.toLowerCase();
+  if (lower.includes('youtube.com') || lower.includes('youtu.be') || lower.includes('music.youtube.com')) {
+    return { error: 'YouTube stream extraction is disabled to comply with YouTube ToS. Type a song name or provide a direct HTTPS MP3/OGG/M4A/Radio URL.' };
+  }
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    if (!lower.startsWith('https://')) return { error: 'Only HTTPS audio stream URLs are permitted.' };
+    return { title: q.split('/').pop()?.split('?')[0] || 'HTTPS Audio Stream', artist: 'Direct Stream', streamUrl: q, thumbnailUrl: '', requestedBy };
+  }
+  const url = `https://itunes.apple.com/search?term=${'$'}{encodeURIComponent(q)}&media=music&entity=song&limit=1`;
+  const resp = await fetch(url);
+  if (!resp.ok) return { error: 'Could not reach legal audio catalog.' };
+  const data = await resp.json();
+  const item = data?.results?.[0];
+  if (!item?.previewUrl) return { error: `No playable legal audio found for "${'$'}{q}".` };
+  return {
+    title: item.trackName || q,
+    artist: `${'$'}{item.artistName || 'Artist'} (30s Official Preview)`,
+    streamUrl: item.previewUrl,
+    thumbnailUrl: (item.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
+    requestedBy
+  };
+}
 
 client.once('ready', async () => {
   console.log(`Logged in as ${'$'}{client.user.tag} (${'$'}{client.guilds.cache.size} servers)`);
@@ -281,7 +376,16 @@ client.once('ready', async () => {
     const slashDefs = config.commands
       .filter((c) => c.triggerType === 'SLASH' || c.triggerType === 'BOTH')
       .slice(0, 100)
-      .map((c) => ({ name: c.name, description: c.description.slice(0, 100) }));
+      .map((c) => ({
+        name: c.name,
+        description: c.description.slice(0, 100),
+        options: Array.isArray(c.arguments) ? c.arguments.slice(0, 25).map((a) => ({
+          name: String(a.name || 'arg').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32) || 'arg',
+          description: String(a.description || 'Option').slice(0, 100),
+          type: ARG_TYPE_MAP[a.type] || 3,
+          required: Boolean(a.required)
+        })) : []
+      }));
     await rest.put(Routes.applicationCommands(appId), { body: slashDefs });
     console.log(`Synced ${'$'}{slashDefs.length} global slash commands.`);
   }
@@ -345,6 +449,125 @@ client.on('interactionCreate', async (interaction) => {
       const sides = interaction.options.getInteger('sides') || 6;
       const roll = Math.floor(Math.random() * Math.max(2, Math.min(100, sides))) + 1;
       return interaction.reply({ embeds: [makeEmbed(`🎲 Dice Roll (d${'$'}{sides})`, `Rolled **${'$'}{roll}**!`)] });
+    }
+    case 'join': {
+      const vc = interaction.member?.voice?.channel;
+      if (!vc) return interaction.reply({ content: '🔊 Join a Voice Channel first!', ephemeral: true });
+      const st = getOrCreateQueue(interaction.guildId);
+      st.connection = joinVoiceChannel({ channelId: vc.id, guildId: vc.guild.id, adapterCreator: vc.guild.voiceAdapterCreator });
+      st.connection.subscribe(st.player);
+      await entersState(st.connection, VoiceConnectionStatus.Ready, 15_000).catch(() => null);
+      return interaction.reply({ content: `🔊 Joined <#${'$'}{vc.id}>!` });
+    }
+    case 'leave': {
+      const st = guildMusic.get(interaction.guildId);
+      if (st) {
+        st.queue = [];
+        st.current = null;
+        st.player.stop(true);
+        st.connection?.destroy();
+        guildMusic.delete(interaction.guildId);
+      }
+      return interaction.reply({ content: '👋 Left voice channel and cleared queue.' });
+    }
+    case 'play': {
+      const vc = interaction.member?.voice?.channel;
+      if (!vc) return interaction.reply({ content: '🔊 Join a Voice Channel in this server first!', ephemeral: true });
+      await interaction.deferReply();
+      const query = interaction.options.getString('query') || '';
+      const resolved = await resolveLegalAudio(query, interaction.user.username);
+      if (resolved.error) return interaction.editReply({ content: `❌ ${'$'}{resolved.error}` });
+      const st = getOrCreateQueue(interaction.guildId);
+      if (!st.connection || st.connection.state.status === VoiceConnectionStatus.Destroyed) {
+        st.connection = joinVoiceChannel({ channelId: vc.id, guildId: vc.guild.id, adapterCreator: vc.guild.voiceAdapterCreator });
+        st.connection.subscribe(st.player);
+        await entersState(st.connection, VoiceConnectionStatus.Ready, 15_000);
+      }
+      if (!st.current) {
+        st.current = resolved;
+        const resource = createAudioResource(resolved.streamUrl, { inlineVolume: true });
+        resource.volume?.setVolume(Math.max(0, Math.min(1, st.volume / 100)));
+        st.player.play(resource);
+      } else {
+        st.queue.push(resolved);
+      }
+      const npEmbed = makeEmbed(
+        `🎵 ${'$'}{st.current === resolved ? 'Now Playing in VC' : 'Added to Queue'} — ${'$'}{resolved.title}`,
+        `**Artist:** ${'$'}{resolved.artist}\n**Voice Channel:** 🔊 <#${'$'}{vc.id}>\n**Queue:** ${'$'}{st.queue.length} upcoming`
+      );
+      if (resolved.thumbnailUrl) npEmbed.setThumbnail(resolved.thumbnailUrl);
+      return interaction.editReply({ embeds: [npEmbed] });
+    }
+    case 'pause': {
+      const st = guildMusic.get(interaction.guildId);
+      if (!st?.current) return interaction.reply({ content: 'Nothing playing.', ephemeral: true });
+      st.player.pause();
+      st.paused = true;
+      return interaction.reply({ content: '⏸ Playback paused.' });
+    }
+    case 'resume': {
+      const st = guildMusic.get(interaction.guildId);
+      if (!st?.current) return interaction.reply({ content: 'Nothing paused.', ephemeral: true });
+      st.player.unpause();
+      st.paused = false;
+      return interaction.reply({ content: '▶️ Playback resumed.' });
+    }
+    case 'skip': {
+      const st = guildMusic.get(interaction.guildId);
+      if (!st?.current) return interaction.reply({ content: 'Queue empty.', ephemeral: true });
+      const next = advanceGuildQueue(interaction.guildId);
+      return interaction.reply({ content: next ? `⏭ Skipped to **${'$'}{next.title}**.` : '⏹ Queue ended.' });
+    }
+    case 'stop': {
+      const st = guildMusic.get(interaction.guildId);
+      if (st) {
+        st.queue = [];
+        st.current = null;
+        st.player.stop(true);
+      }
+      return interaction.reply({ content: '⏹ Playback stopped and queue cleared.' });
+    }
+    case 'volume': {
+      const st = getOrCreateQueue(interaction.guildId);
+      const lvl = Math.max(0, Math.min(100, interaction.options.getInteger('level') ?? 75));
+      st.volume = lvl;
+      st.player.state.resource?.volume?.setVolume(lvl / 100);
+      return interaction.reply({ content: `🔊 Volume set to **${'$'}{lvl}%**.` });
+    }
+    case 'loop': {
+      const st = getOrCreateQueue(interaction.guildId);
+      const req = (interaction.options.getString('mode') || '').toLowerCase();
+      st.loop = ['off', 'track', 'queue'].includes(req) ? req : (st.loop === 'off' ? 'track' : st.loop === 'track' ? 'queue' : 'off');
+      return interaction.reply({ content: `🔁 Loop mode set to **${'$'}{st.loop}**.` });
+    }
+    case 'shuffle': {
+      const st = getOrCreateQueue(interaction.guildId);
+      for (let i = st.queue.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [st.queue[i], st.queue[j]] = [st.queue[j], st.queue[i]];
+      }
+      return interaction.reply({ content: `🔀 Shuffled **${'$'}{st.queue.length}** track(s).` });
+    }
+    case 'clearqueue': {
+      const st = getOrCreateQueue(interaction.guildId);
+      const count = st.queue.length;
+      st.queue = [];
+      return interaction.reply({ content: `🧹 Cleared **${'$'}{count}** queued track(s).` });
+    }
+    case 'queue': {
+      const st = getOrCreateQueue(interaction.guildId);
+      const desc = `**Now Playing:** ${'$'}{st.current?.title || 'None'}\n\n` +
+        (st.queue.length ? st.queue.slice(0, 15).map((t, i) => `\`${'$'}{i + 1}.\` **${'$'}{t.title}** (${'$'}{t.requestedBy})`).join('\n') : 'Queue is empty.');
+      return interaction.reply({ embeds: [makeEmbed('🎶 Server Music Queue', desc)] });
+    }
+    case 'nowplaying': {
+      const st = getOrCreateQueue(interaction.guildId);
+      return interaction.reply({
+        embeds: [makeEmbed(
+          st.current ? `🎵 Now Playing — ${'$'}{st.current.title}` : '🎵 Nothing Playing',
+          st.current ? `**Artist:** ${'$'}{st.current.artist}\n**Volume:** ${'$'}{st.volume}% • **Loop:** ${'$'}{st.loop}` : 'Run `/play` inside a voice channel to start.'
+        )]
+      });
     }
     default: {
       if (cmd.responseType === 'EMBED') {
@@ -505,6 +728,7 @@ server.listen(PORT, () => {
 
     private fun buildDockerfile(): String = """
 FROM node:20-alpine
+RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY package*.json ./
 RUN npm install --omit=dev

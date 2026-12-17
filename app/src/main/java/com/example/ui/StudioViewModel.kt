@@ -55,6 +55,8 @@ import com.example.runtime.BotRuntimeSnapshot
 import com.example.runtime.ExportedBundleResult
 import com.example.runtime.GuildMusicState
 import com.example.runtime.MusicSourceResolution
+import com.example.runtime.VcPlaybackResult
+import com.example.runtime.VoiceConnectOutcome
 import com.example.security.SessionState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -852,15 +854,47 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun musicPlayUrl(guildId: String, urlOrLink: String) {
+    fun joinDiscordVoiceChannel(botId: Long, guildId: String, voiceChannelId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val res = musicEngine.joinVoiceChannel(botId, guildId, voiceChannelId.trim())) {
+                is VoiceConnectOutcome.Connected -> emitBanner("Connected to Discord Voice Channel #$voiceChannelId!")
+                is VoiceConnectOutcome.DaveRequired -> emitBanner(res.message, isError = true)
+                is VoiceConnectOutcome.Failed -> emitBanner(res.message, isError = true)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun leaveDiscordVoiceChannel(botId: Long, guildId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            musicEngine.leaveVoiceChannel(botId, guildId)
+            emitBanner("Disconnected from Discord Voice Channel.")
+            _isBusy.value = false
+        }
+    }
+
+    fun musicPlayUrl(guildId: String, urlOrLink: String, targetVoiceChannelId: String? = null, botId: Long? = null) {
         viewModelScope.launch {
             _isBusy.value = true
             val requester = currentUser.value?.displayName ?: "Studio DJ"
             val defaultVol = activeMusicConfig.value?.defaultVolume ?: 75
             when (val res = musicEngine.resolveLegalSource(urlOrLink, requester)) {
                 is MusicSourceResolution.PlayableTrack -> {
-                    musicEngine.enqueueAndPlay(guildId, res.track, defaultVol)
-                    emitBanner("Queued legal audio stream: ${res.track.title}")
+                    val vcId = targetVoiceChannelId?.trim()?.takeIf { it.isNotBlank() }
+                    val resolvedBotId = botId ?: activeBot.value?.id
+                    if (vcId != null && resolvedBotId != null && guildId != "default") {
+                        when (val vcPlay = musicEngine.enqueueAndPlayInDiscordVc(resolvedBotId, guildId, vcId, res.track, defaultVol)) {
+                            is VcPlaybackResult.Streaming -> emitBanner("Streaming to Discord VC #$vcId: ${res.track.title}")
+                            is VcPlaybackResult.Queued -> emitBanner("Queued #${vcPlay.position} for Discord VC: ${res.track.title}")
+                            is VcPlaybackResult.DaveRequired -> emitBanner(vcPlay.message, isError = true)
+                            is VcPlaybackResult.Failed -> emitBanner(vcPlay.message, isError = true)
+                        }
+                    } else {
+                        musicEngine.enqueueAndPlay(guildId, res.track, defaultVol)
+                        emitBanner("Playing in Phone Monitor: ${res.track.title}")
+                    }
                 }
                 is MusicSourceResolution.MetadataOnly -> {
                     emitBanner("${res.track.title} by ${res.track.artist} — ${res.notice}")

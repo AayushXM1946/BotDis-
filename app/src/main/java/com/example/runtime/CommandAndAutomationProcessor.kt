@@ -177,7 +177,8 @@ class CommandAndAutomationProcessor(
         }
         val resolvedUsers = data.optJSONObject("resolved")?.optJSONObject("users")
 
-        val isDeferredAi = cmd.name.lowercase() in aiCommandNames && applicationId.isNotBlank()
+        val deferredCommandNames = aiCommandNames + setOf("play", "join")
+        val isDeferredAi = cmd.name.lowercase() in deferredCommandNames && applicationId.isNotBlank()
         if (isDeferredAi) {
             restClient.deferInteraction(interactionId, interactionToken, ephemeral = false)
         }

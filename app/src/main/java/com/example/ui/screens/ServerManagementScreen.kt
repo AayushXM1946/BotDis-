@@ -148,10 +148,13 @@ private fun ServerConfigCard(
 
         if (channels.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
-            Text("Synced Text Channels", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Synced Text & Voice Channels", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(modifier = Modifier.height(4.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(channels.take(10)) { ch -> CodePill("#${ch.name}") }
+                items(channels.take(12)) { ch ->
+                    val prefix = if (ch.type == 2 || ch.type == 13) "🔊 " else "#"
+                    CodePill("$prefix${ch.name}")
+                }
             }
         }
 

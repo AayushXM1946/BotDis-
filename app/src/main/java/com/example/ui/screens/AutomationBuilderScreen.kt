@@ -206,6 +206,7 @@ private fun AutomationEditorView(
 
     val availableChannels = remember(servers) {
         servers.flatMap { StudioJson.decodeChannels(it.channelsJson) }
+            .filter { it.type == 0 || it.type == 5 }
     }
     val availableRoles = remember(servers) {
         servers.flatMap { StudioJson.decodeRoles(it.rolesJson) }

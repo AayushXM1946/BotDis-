@@ -67,6 +67,10 @@ class AppContainer(context: Context) {
         advancedRouter = advancedRouter
     )
     val nodeExporter: NodeJsProjectExporter = NodeJsProjectExporter(appContext)
+
+    init {
+        musicEngine.voiceBridge = runtimeEngine
+    }
 }
 
 class BotStudioApplication : Application() {

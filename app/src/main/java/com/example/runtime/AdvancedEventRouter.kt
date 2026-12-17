@@ -512,9 +512,15 @@ class AdvancedEventRouter(
                 val targetCh = options["channel"]?.ifBlank { channelId } ?: channelId
                 val (srv, _) = resolveLiveServer(bot.id, rawToken, guildId)
                 val ch = srv?.let { StudioJson.decodeChannels(it.channelsJson).firstOrNull { c -> c.id == targetCh } }
+                val typeLabel = when (ch?.type) {
+                    2 -> "Voice Channel"
+                    13 -> "Stage Channel"
+                    5 -> "Announcement"
+                    else -> "Text Channel"
+                }
                 val embed = JSONObject().apply {
                     put("title", "Channel Info — #${ch?.name ?: targetCh}")
-                    put("description", "**Channel ID:** `$targetCh`\n**Mention:** <#$targetCh>\n**Type:** ${if (ch?.type == 5) "Announcement" else "Text Channel"}")
+                    put("description", "**Channel ID:** `$targetCh`\n**Mention:** <#$targetCh>\n**Type:** $typeLabel")
                     put("color", botAccentColor)
                     put("footer", JSONObject().put("text", footerText))
                 }
@@ -738,27 +744,91 @@ class AdvancedEventRouter(
                 DiscordApiResult.Success(Unit)
             }
 
-            // --- ALL 17 LEGAL MUSIC COMMANDS ---
+            // --- ALL 17+ LEGAL DISCORD SERVER VOICE MUSIC COMMANDS ---
+            "join" -> {
+                val bridge = musicEngine.voiceBridge
+                val targetVc = if (guildId.isNotBlank()) bridge?.getUserVoiceChannelId(guildId, invokerId) else null
+                if (guildId.isBlank() || targetVc.isNullOrBlank()) {
+                    replyHandler("🔊 Join a Voice Channel in this server first, then run `/join`!", null, null, true)
+                } else {
+                    when (val resVc = musicEngine.joinVoiceChannel(bot.id, guildId, targetVc)) {
+                        is VoiceConnectOutcome.Connected -> replyHandler("🔊 Joined <#$targetVc> and ready to stream audio!", null, null, false)
+                        is VoiceConnectOutcome.DaveRequired -> replyHandler("⚠️ ${resVc.message}", null, null, false)
+                        is VoiceConnectOutcome.Failed -> replyHandler("❌ Could not join <#$targetVc>: ${resVc.message}", null, null, true)
+                    }
+                }
+            }
+            "leave", "disconnect" -> {
+                musicEngine.leaveVoiceChannel(bot.id, guildId)
+                replyHandler("👋 Left the voice channel and cleared the server music queue.", null, null, false)
+            }
             "play" -> {
                 val query = options["query"].orEmpty()
                 val mCfg = advRepo.getMusicConfig(bot.id)
-                when (val resolved = musicEngine.resolveLegalSource(query, invokerName)) {
-                    is MusicSourceResolution.PlayableTrack -> {
-                        val state = musicEngine.enqueueAndPlay(guildId.ifBlank { "default" }, resolved.track, mCfg.defaultVolume)
-                        val (embed, comps) = LegalMusicPlayerEngine.buildNowPlayingEmbedAndButtons(state)
-                        replyHandler(null, embed, comps, false)
-                    }
-                    is MusicSourceResolution.MetadataOnly -> {
-                        val embed = JSONObject().apply {
-                            put("title", "Spotify Metadata — ${resolved.track.title}")
-                            put("description", "**Artist:** ${resolved.track.artist}\n\nℹ️ ${resolved.notice}")
-                            if (resolved.track.thumbnailUrl.isNotBlank()) put("thumbnail", JSONObject().put("url", resolved.track.thumbnailUrl))
-                            put("color", 0x1DB954)
+                val targetGuild = guildId.ifBlank { "default" }
+                val bridge = musicEngine.voiceBridge
+                val userVcId = if (guildId.isNotBlank()) bridge?.getUserVoiceChannelId(guildId, invokerId) else null
+                val activeVcId = userVcId ?: musicEngine.getState(targetGuild).connectedVoiceChannelId
+
+                if (guildId.isNotBlank() && activeVcId.isNullOrBlank()) {
+                    replyHandler("🔊 Please join a Voice Channel in this server first, then run `/play <song or HTTPS audio URL>`!", null, null, true)
+                } else {
+                    when (val resolved = musicEngine.resolveLegalSource(query, invokerName)) {
+                        is MusicSourceResolution.PlayableTrack -> {
+                            if (resolved.track.sourceType == "YOUTUBE_EMBED") {
+                                val ytEmbed = JSONObject().apply {
+                                    put("title", "YouTube Link — ${resolved.track.title}")
+                                    put(
+                                        "description",
+                                        "**Channel:** ${resolved.track.artist}\n" +
+                                            "**Watch Link:** https://www.youtube.com/watch?v=${resolved.track.streamUrl}\n\n" +
+                                            "ℹ️ YouTube streams cannot be extracted into Discord Voice Channels due to YouTube Terms of Service. " +
+                                            "To play audio inside **<#${activeVcId ?: "your VC"}>**, run `/play <song name>` or paste a direct HTTPS `.mp3` / `.ogg` / `.m4a` / radio stream URL."
+                                    )
+                                    if (resolved.track.thumbnailUrl.isNotBlank()) {
+                                        put("thumbnail", JSONObject().put("url", resolved.track.thumbnailUrl))
+                                    }
+                                    put("color", 0xFF0000)
+                                    put("footer", JSONObject().put("text", "Requested by $invokerName"))
+                                }
+                                replyHandler(null, ytEmbed, null, false)
+                            } else if (guildId.isNotBlank() && !activeVcId.isNullOrBlank()) {
+                                when (val vcRes = musicEngine.enqueueAndPlayInDiscordVc(bot.id, targetGuild, activeVcId, resolved.track, mCfg.defaultVolume)) {
+                                    is VcPlaybackResult.Streaming, is VcPlaybackResult.Queued -> {
+                                        val st = musicEngine.getState(targetGuild)
+                                        val (embed, comps) = LegalMusicPlayerEngine.buildNowPlayingEmbedAndButtons(st)
+                                        replyHandler(null, embed, comps, false)
+                                    }
+                                    is VcPlaybackResult.DaveRequired -> {
+                                        val errEmbed = JSONObject().apply {
+                                            put("title", "Discord Voice E2EE (Code 4017)")
+                                            put("description", vcRes.message)
+                                            put("color", 0xF0B232)
+                                        }
+                                        replyHandler(null, errEmbed, null, false)
+                                    }
+                                    is VcPlaybackResult.Failed -> {
+                                        replyHandler("❌ **Voice Playback Failed:** ${vcRes.message}", null, null, true)
+                                    }
+                                }
+                            } else {
+                                val state = musicEngine.enqueueAndPlay(targetGuild, resolved.track, mCfg.defaultVolume)
+                                val (embed, comps) = LegalMusicPlayerEngine.buildNowPlayingEmbedAndButtons(state)
+                                replyHandler(null, embed, comps, false)
+                            }
                         }
-                        replyHandler(null, embed, null, false)
-                    }
-                    is MusicSourceResolution.Unsupported -> {
-                        replyHandler("❌ **Unsupported Audio Source:** ${resolved.reason}", null, null, true)
+                        is MusicSourceResolution.MetadataOnly -> {
+                            val embed = JSONObject().apply {
+                                put("title", "Spotify Metadata — ${resolved.track.title}")
+                                put("description", "**Artist:** ${resolved.track.artist}\n\nℹ️ ${resolved.notice}")
+                                if (resolved.track.thumbnailUrl.isNotBlank()) put("thumbnail", JSONObject().put("url", resolved.track.thumbnailUrl))
+                                put("color", 0x1DB954)
+                            }
+                            replyHandler(null, embed, null, false)
+                        }
+                        is MusicSourceResolution.Unsupported -> {
+                            replyHandler("❌ **Unsupported Audio Source:** ${resolved.reason}", null, null, true)
+                        }
                     }
                 }
             }

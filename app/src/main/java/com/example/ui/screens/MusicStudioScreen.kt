@@ -27,11 +27,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.ClearAll
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Shuffle
@@ -73,6 +76,7 @@ import com.example.data.local.MusicPlaylistEntity
 import com.example.data.model.MusicFilterPreset
 import com.example.data.model.MusicTrackSpec
 import com.example.data.model.StudioJson
+import com.example.runtime.DiscordVoiceStatus
 import com.example.runtime.GuildMusicState
 import com.example.runtime.LegalMusicPlayerEngine
 import com.example.ui.components.CodePill
@@ -81,8 +85,8 @@ import com.example.ui.components.StudioCard
 
 /**
  * Dedicated screen for Section 11 (Legally Compliant Advanced Music Bot Module).
- * Plays verified direct HTTPS audio streams using Android MediaPlayer and resolves official Spotify
- * oEmbed metadata without DRM bypass or unauthorized YouTube/Spotify stream extraction.
+ * Streams legal HTTPS audio directly into Discord Server Voice Channels via Gateway OP 4 + Voice Gateway v8
+ * (and supports optional Phone Monitor preview or official YouTube IFrame Embed preview).
  */
 @Composable
 fun MusicStudioScreen(
@@ -93,7 +97,9 @@ fun MusicStudioScreen(
     guildQueues: Map<String, GuildMusicState>,
     musicEngine: LegalMusicPlayerEngine,
     isBusy: Boolean,
-    onPlayUrl: (String, String) -> Unit,
+    onJoinVoiceChannel: (String, String) -> Unit,
+    onLeaveVoiceChannel: (String) -> Unit,
+    onPlayUrl: (String, String, String?) -> Unit,
     onSendNowPlaying: (String, String) -> Unit,
     onSaveConfig: (MusicConfigEntity) -> Unit,
     onSavePlaylist: (MusicPlaylistEntity) -> Unit,
@@ -101,7 +107,17 @@ fun MusicStudioScreen(
 ) {
     val cfg = config ?: MusicConfigEntity(botId = bot.id)
     var selectedGuildId by remember(servers) { mutableStateOf(servers.firstOrNull()?.guildId ?: "default") }
+    val selectedServer = remember(servers, selectedGuildId) { servers.firstOrNull { it.guildId == selectedGuildId } }
+    val serverChannels = remember(selectedServer?.channelsJson) {
+        selectedServer?.let { StudioJson.decodeChannels(it.channelsJson) }.orEmpty()
+    }
+    val voiceChannels = remember(serverChannels) { serverChannels.filter { it.type == 2 || it.type == 13 } }
     val state = guildQueues[selectedGuildId] ?: GuildMusicState(guildId = selectedGuildId, volume = cfg.defaultVolume)
+
+    var selectedVoiceChannelId by remember(selectedGuildId, voiceChannels) {
+        mutableStateOf(state.connectedVoiceChannelId ?: voiceChannels.firstOrNull()?.id.orEmpty())
+    }
+    var streamToDiscordVc by remember(selectedGuildId) { mutableStateOf(selectedGuildId != "default") }
 
     var streamUrlInput by remember { mutableStateOf("") }
     var discordChannelId by remember { mutableStateOf("") }
@@ -114,7 +130,7 @@ fun MusicStudioScreen(
     var newPlaylistUrl by remember { mutableStateOf("") }
 
     val all17Commands = listOf(
-        "/play", "/pause", "/resume", "/skip", "/stop", "/queue", "/nowplaying",
+        "/play", "/join", "/leave", "/pause", "/resume", "/skip", "/stop", "/queue", "/nowplaying",
         "/volume", "/loop", "/shuffle", "/clearqueue", "/remove", "/jump",
         "/seek", "/lyrics", "/filters", "/autoplay"
     )
@@ -131,10 +147,17 @@ fun MusicStudioScreen(
             )
         }
 
-        // Server Queue Selector
+        // Server Queue & Voice Channel Selector
         item {
             StudioCard {
-                Text("Active Server Queue", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Discord Server Voice Target", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    CodePill(state.voiceStatus.label)
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -144,7 +167,7 @@ fun MusicStudioScreen(
                         FilterChip(
                             selected = selectedGuildId == "default",
                             onClick = { selectedGuildId = "default" },
-                            label = { Text("Local Studio Deck") }
+                            label = { Text("Phone Studio Deck") }
                         )
                     } else {
                         servers.forEach { srv ->
@@ -156,9 +179,75 @@ fun MusicStudioScreen(
                         }
                     }
                 }
+                if (selectedGuildId != "default") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = streamToDiscordVc,
+                            onClick = { streamToDiscordVc = true },
+                            leadingIcon = { Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null) },
+                            label = { Text("Discord Server VC") }
+                        )
+                        FilterChip(
+                            selected = !streamToDiscordVc,
+                            onClick = { streamToDiscordVc = false },
+                            leadingIcon = { Icon(Icons.Rounded.Headset, contentDescription = null) },
+                            label = { Text("Phone Monitor") }
+                        )
+                    }
+                    if (voiceChannels.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            voiceChannels.forEach { vc ->
+                                val prefix = if (vc.type == 13) "Stage:" else "VC:"
+                                FilterChip(
+                                    selected = selectedVoiceChannelId == vc.id,
+                                    onClick = { selectedVoiceChannelId = vc.id },
+                                    label = { Text("$prefix ${vc.name}") }
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = selectedVoiceChannelId,
+                            onValueChange = { selectedVoiceChannelId = it },
+                            label = { Text("Discord Voice Channel ID") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (state.voiceStatus == DiscordVoiceStatus.CONNECTED) {
+                            OutlinedButton(
+                                onClick = { onLeaveVoiceChannel(selectedGuildId) },
+                                enabled = !isBusy,
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.CallEnd, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Leave")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    if (selectedVoiceChannelId.isNotBlank()) {
+                                        onJoinVoiceChannel(selectedGuildId, selectedVoiceChannelId.trim())
+                                    }
+                                },
+                                enabled = !isBusy && selectedVoiceChannelId.isNotBlank(),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text("Join VC")
+                            }
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "Official Playback Support: Plays YouTube & YouTube Music videos through the official visible YouTube IFrame Embed player (pauses when app backgrounds per YouTube ToS), direct public HTTPS audio streams (.mp3, .ogg, .wav, .aac, radio), and Spotify oEmbed metadata.",
+                    "Running /play <song or HTTPS audio URL> inside your Discord server joins your Voice Channel and streams audio directly to Discord. Use 24/7 Cloud Hosting (includes @discordjs/voice + @snazzah/davey) for DAVE E2EE servers requiring code 4017.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -299,7 +388,10 @@ fun MusicStudioScreen(
                     Button(
                         onClick = {
                             if (streamUrlInput.isNotBlank()) {
-                                onPlayUrl(selectedGuildId, streamUrlInput.trim())
+                                val targetVc = if (streamToDiscordVc && selectedGuildId != "default") {
+                                    selectedVoiceChannelId.trim().takeIf { it.isNotBlank() }
+                                } else null
+                                onPlayUrl(selectedGuildId, streamUrlInput.trim(), targetVc)
                                 streamUrlInput = ""
                             }
                         },
@@ -308,7 +400,7 @@ fun MusicStudioScreen(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Play / Enqueue")
+                        Text(if (streamToDiscordVc && selectedGuildId != "default") "Play in Server VC" else "Play Preview")
                     }
                     OutlinedButton(
                         onClick = { musicEngine.clearQueue(selectedGuildId) },
@@ -431,7 +523,10 @@ fun MusicStudioScreen(
                             Text("${tracks.size} track(s)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         OutlinedButton(onClick = {
-                            tracks.firstOrNull()?.streamUrl?.takeIf { it.isNotBlank() }?.let { onPlayUrl(selectedGuildId, it) }
+                            val targetVc = if (streamToDiscordVc && selectedGuildId != "default") {
+                                selectedVoiceChannelId.trim().takeIf { it.isNotBlank() }
+                            } else null
+                            tracks.firstOrNull()?.streamUrl?.takeIf { it.isNotBlank() }?.let { onPlayUrl(selectedGuildId, it, targetVc) }
                         }) { Text("Play") }
                         IconButton(onClick = { onDeletePlaylist(pl.id) }) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Delete playlist", tint = MaterialTheme.colorScheme.error)

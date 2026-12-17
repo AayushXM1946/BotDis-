@@ -73,7 +73,10 @@ fun WelcomeModerationScreen(
     initialMode: Int = 0 // 0 = Welcome, 1 = Auto Moderation, 2 = Moderation Desk
 ) {
     var activeTab by rememberSaveable(initialMode) { mutableIntStateOf(initialMode.coerceIn(0, 2)) }
-    val channels = remember(servers) { servers.flatMap { StudioJson.decodeChannels(it.channelsJson) } }
+    val channels = remember(servers) {
+        servers.flatMap { StudioJson.decodeChannels(it.channelsJson) }
+            .filter { it.type == 0 || it.type == 5 }
+    }
     val roles = remember(servers) { servers.flatMap { StudioJson.decodeRoles(it.rolesJson) } }
 
     // Welcome form state

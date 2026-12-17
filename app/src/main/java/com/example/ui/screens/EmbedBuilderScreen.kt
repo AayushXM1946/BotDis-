@@ -94,6 +94,7 @@ fun EmbedBuilderScreen(
 
     val availableChannels = remember(servers) {
         servers.flatMap { StudioJson.decodeChannels(it.channelsJson) }
+            .filter { it.type == 0 || it.type == 5 }
     }
 
     fun currentEntity(): EmbedTemplateEntity = EmbedTemplateEntity(

@@ -215,4 +215,52 @@ class StudioCoreUnitTest {
         ))
         assertEquals("discord_bot_runtime_channel_v2", com.example.runtime.DiscordBotForegroundService.CHANNEL_ID)
     }
+
+    @Test
+    fun discordVoiceCrypto_buildsIpDiscoveryRtpAndRoundTripsAeadAes256Gcm() {
+        val ssrc = 0x11223344
+        val req = com.example.runtime.DiscordVoicePacketCrypto.buildIpDiscoveryRequest(ssrc)
+        assertEquals(74, req.size)
+        assertEquals(0x00.toByte(), req[0])
+        assertEquals(0x01.toByte(), req[1])
+
+        // Build synthetic 74-byte IP discovery response ("203.0.113.42", port 50001)
+        val resp = ByteArray(74)
+        resp[0] = 0x00
+        resp[1] = 0x02
+        "203.0.113.42".toByteArray(Charsets.US_ASCII).copyInto(resp, destinationOffset = 8)
+        resp[72] = ((50001 shr 8) and 0xFF).toByte()
+        resp[73] = (50001 and 0xFF).toByte()
+        val parsed = com.example.runtime.DiscordVoicePacketCrypto.parseIpDiscoveryResponse(resp)
+        assertEquals("203.0.113.42" to 50001, parsed)
+
+        val secretKey = ByteArray(32) { (it * 7 + 3).toByte() }
+        val opusPayload = byteArrayOf(0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x2D, 0x56, 0x43)
+        val packet = com.example.runtime.DiscordVoicePacketCrypto.buildAeadAes256GcmPacket(
+            secretKey32 = secretKey,
+            sequence = 42,
+            timestamp = 40_320L,
+            ssrc = ssrc,
+            nonceCounter = 7,
+            opusPayload = opusPayload
+        )
+        // 12 RTP + payload + 16 GCM tag + 4 nonce suffix
+        assertEquals(12 + opusPayload.size + 16 + 4, packet.size)
+
+        val opened = com.example.runtime.DiscordVoicePacketCrypto.openAeadAes256GcmPacket(secretKey, packet)
+        assertNotNull(opened)
+        assertTrue(opusPayload.contentEquals(opened!!.second))
+    }
+
+    @Test
+    fun discordPermissionsAndMusicCatalog_includeVoiceConnectSpeakJoinAndLeave() {
+        val defaults = DiscordPermissionFlag.defaultLeastPrivilegeBitfield()
+        assertTrue(DiscordPermissionFlag.hasFlag(defaults, DiscordPermissionFlag.CONNECT))
+        assertTrue(DiscordPermissionFlag.hasFlag(defaults, DiscordPermissionFlag.SPEAK))
+
+        val names = com.example.data.model.AdvancedBuiltInCommandsCatalog.all.map { it.name }.toSet()
+        assertTrue(names.contains("join"))
+        assertTrue(names.contains("leave"))
+        assertTrue(names.contains("play"))
+    }
 }

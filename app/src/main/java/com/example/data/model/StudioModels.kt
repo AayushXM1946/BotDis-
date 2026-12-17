@@ -139,6 +139,8 @@ enum class DiscordPermissionFlag(val bit: Long, val label: String, val descripti
     EMBED_LINKS(1L shl 14, "Embed Links", "Post rich formatted Discord embeds", true),
     READ_MESSAGE_HISTORY(1L shl 16, "Read Message History", "Read context for prefix commands and purges", true),
     ADD_REACTIONS(1L shl 6, "Add Reactions", "Add voting reactions to polls", true),
+    CONNECT(1L shl 20, "Connect to Voice", "Join Discord voice and stage channels", true),
+    SPEAK(1L shl 21, "Speak in Voice", "Stream audio in Discord voice channels", true),
     MANAGE_MESSAGES(1L shl 13, "Manage Messages", "Purge messages and run auto-moderation filters", false),
     MANAGE_ROLES(1L shl 28, "Manage Roles", "Assign auto-roles and automation role changes", false),
     KICK_MEMBERS(1L shl 1, "Kick Members", "Run /kick moderation command", false),

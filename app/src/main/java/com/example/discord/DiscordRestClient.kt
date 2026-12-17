@@ -153,7 +153,7 @@ class DiscordRestClient(
                     for (i in 0 until array.length()) {
                         val obj = array.getJSONObject(i)
                         val type = obj.optInt("type", -1)
-                        if (type == 0 || type == 5) { // GUILD_TEXT or GUILD_ANNOUNCEMENT
+                        if (type == 0 || type == 5 || type == 2 || type == 13) { // TEXT, ANNOUNCEMENT, VOICE, STAGE
                             add(
                                 DiscordChannelSummary(
                                     id = obj.optString("id"),
@@ -704,6 +704,41 @@ class DiscordRestClient(
                     title = json.optString("title", "YouTube Music Track"),
                     author = json.optString("author_name", "YouTube"),
                     thumbnailUrl = json.optString("thumbnail_url", "")
+                )
+            }
+        }.getOrNull()
+    }
+
+    data class LegalAudioSearchHit(
+        val title: String,
+        val artist: String,
+        val previewUrl: String,
+        val thumbnailUrl: String,
+        val durationSec: Int
+    )
+
+    suspend fun searchLegalItunesPreview(query: String): LegalAudioSearchHit? = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext null
+        runCatching {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val req = Request.Builder()
+                .url("https://itunes.apple.com/search?term=$encoded&media=music&entity=song&limit=1")
+                .header("Accept", "application/json")
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use null
+                if (results.length() == 0) return@use null
+                val item = results.getJSONObject(0)
+                val preview = EncryptedTokenVault.validateHttpsUrl(item.optString("previewUrl", "")) ?: return@use null
+                val art = item.optString("artworkUrl100", "").replace("100x100bb", "600x600bb")
+                LegalAudioSearchHit(
+                    title = item.optString("trackName", clean),
+                    artist = item.optString("artistName", "Artist"),
+                    previewUrl = preview,
+                    thumbnailUrl = EncryptedTokenVault.validateHttpsUrl(art).orEmpty(),
+                    durationSec = 30
                 )
             }
         }.getOrNull()

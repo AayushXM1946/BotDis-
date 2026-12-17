@@ -46,4 +46,55 @@ class ExampleRobolectricTest {
         assertNotNull(FirebaseApp.getInstance())
         assertNotNull(ReXTerAiService(context))
     }
+
+    @Test
+    fun `exported nodejs zip includes discordjs voice davey and voice slash command handlers`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val exporter = com.example.runtime.NodeJsProjectExporter(context)
+        val bot = com.example.data.local.BotProjectEntity(ownerUserId = 1L, name = "ReXTer Voice Bot")
+        val playCmd = com.example.data.local.BotCommandEntity(
+            botId = 1L,
+            name = "play",
+            description = "Play song",
+            isBuiltIn = true,
+            argumentsJson = """[{"name":"query","description":"Song name or URL","type":"STRING","required":true}]"""
+        )
+        val result = exporter.exportBotBundle(
+            bot = bot,
+            applicationId = "123456789012345678",
+            commands = listOf(playCmd),
+            automations = emptyList(),
+            welcome = null,
+            moderation = null,
+            embeds = emptyList()
+        )
+        assertTrue(result.includedFiles.containsAll(listOf("package.json", "config.json", "index.js", "Dockerfile")))
+
+        val entries = mutableMapOf<String, String>()
+        context.contentResolver.openInputStream(result.fileUri)?.use { stream ->
+            java.util.zip.ZipInputStream(stream).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
+
+        val pkg = entries["package.json"].orEmpty()
+        assertTrue(pkg.contains("@discordjs/voice"))
+        assertTrue(pkg.contains("@snazzah/davey"))
+        assertTrue(pkg.contains("ffmpeg-static"))
+
+        val indexJs = entries["index.js"].orEmpty()
+        assertTrue(indexJs.contains("GatewayIntentBits.GuildVoiceStates"))
+        assertTrue(indexJs.contains("joinVoiceChannel"))
+        assertTrue(indexJs.contains("case 'play':"))
+        assertTrue(indexJs.contains("case 'join':"))
+        assertTrue(indexJs.contains("case 'leave':"))
+
+        val cfg = entries["config.json"].orEmpty()
+        assertTrue(cfg.contains("\"query\""))
+    }
 }

@@ -11,6 +11,7 @@ import com.example.data.repository.ReXTerRepository
 import com.example.data.repository.UltimateFeaturesRepository
 import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -61,12 +63,26 @@ class BotRuntimeEngine(
     private val restClient: DiscordRestClient,
     private val processor: CommandAndAutomationProcessor,
     private val advancedRouter: AdvancedEventRouter
-) {
+) : DiscordVoiceBridge {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _runtimeStates = MutableStateFlow<Map<Long, BotRuntimeSnapshot>>(emptyMap())
     val runtimeStates: StateFlow<Map<Long, BotRuntimeSnapshot>> = _runtimeStates.asStateFlow()
 
     private val activeSockets = ConcurrentHashMap<Long, ActiveSession>()
+    private val botUserIds = ConcurrentHashMap<Long, String>()
+    private val guildBotIds = ConcurrentHashMap<String, Long>()
+    // guildId -> (userId -> channelId)
+    private val guildVoiceStates = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+    // "$botId:$guildId" -> partial voice session handshake
+    private val botVoicePartials = ConcurrentHashMap<String, VoiceSessionPartial>()
+    private val voiceHandshakeWaiters = ConcurrentHashMap<String, CompletableDeferred<DiscordVoiceHandshake>>()
+
+    private data class VoiceSessionPartial(
+        var channelId: String? = null,
+        var sessionId: String? = null,
+        var token: String? = null,
+        var endpoint: String? = null
+    )
 
     private data class ActiveSession(
         val botId: Long,
@@ -79,6 +95,92 @@ class BotRuntimeEngine(
         var intentionallyStopped: Boolean = false,
         var usePrivilegedIntents: Boolean = true
     )
+
+    override fun getUserVoiceChannelId(guildId: String, userId: String): String? =
+        guildVoiceStates[guildId]?.get(userId)
+
+    override fun getBotVoiceChannelId(guildId: String): String? {
+        val botId = guildBotIds[guildId] ?: return null
+        val botUserId = botUserIds[botId] ?: return null
+        return guildVoiceStates[guildId]?.get(botUserId)
+    }
+
+    override fun getActiveBotIdForGuild(guildId: String): Long? =
+        guildBotIds[guildId]?.takeIf { activeSockets.containsKey(it) }
+            ?: activeSockets.keys.firstOrNull()
+
+    override fun isBotOnline(botId: Long): Boolean =
+        activeSockets[botId]?.webSocket != null &&
+            _runtimeStates.value[botId]?.status == RuntimeConnectionStatus.ONLINE
+
+    override suspend fun joinVoiceChannel(
+        botId: Long,
+        guildId: String,
+        channelId: String
+    ): Result<DiscordVoiceHandshake> {
+        val session = activeSockets[botId]
+            ?: return Result.failure(IllegalStateException("Start the bot runtime first so it is Online in Discord."))
+        val ws = session.webSocket
+            ?: return Result.failure(IllegalStateException("Discord Gateway WebSocket is not connected yet."))
+        if (guildId.isBlank() || channelId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Select a server and voice channel first."))
+        }
+
+        val key = "$botId:$guildId"
+        val partial = botVoicePartials.getOrPut(key) { VoiceSessionPartial() }
+        synchronized(partial) {
+            partial.channelId = channelId
+            partial.token = null
+            partial.endpoint = null
+        }
+
+        val deferred = CompletableDeferred<DiscordVoiceHandshake>()
+        voiceHandshakeWaiters[key]?.cancel()
+        voiceHandshakeWaiters[key] = deferred
+
+        val op4 = JSONObject().apply {
+            put("op", 4)
+            put("d", JSONObject().apply {
+                put("guild_id", guildId)
+                put("channel_id", channelId)
+                put("self_mute", false)
+                put("self_deaf", false)
+            })
+        }
+        val sent = ws.send(op4.toString())
+        if (!sent) {
+            voiceHandshakeWaiters.remove(key)
+            return Result.failure(IllegalStateException("Failed to send Gateway Voice State Update (OP 4)."))
+        }
+
+        val handshake = withTimeoutOrNull(10_000L) { deferred.await() }
+        voiceHandshakeWaiters.remove(key)
+        return if (handshake != null) {
+            repository.logActivity(botId, "INFO", "VOICE", "Gateway OP 4 joined voice channel #$channelId (server $guildId).")
+            Result.success(handshake)
+        } else {
+            Result.failure(
+                IllegalStateException("Discord did not return voice server credentials within 10s. Verify the bot has Connect & Speak permissions in that channel.")
+            )
+        }
+    }
+
+    override suspend fun leaveVoiceChannel(botId: Long, guildId: String) {
+        val ws = activeSockets[botId]?.webSocket ?: return
+        val key = "$botId:$guildId"
+        botVoicePartials.remove(key)
+        voiceHandshakeWaiters.remove(key)?.cancel()
+        val op4 = JSONObject().apply {
+            put("op", 4)
+            put("d", JSONObject().apply {
+                put("guild_id", guildId)
+                put("channel_id", JSONObject.NULL)
+                put("self_mute", false)
+                put("self_deaf", false)
+            })
+        }
+        ws.send(op4.toString())
+    }
 
     fun startBot(botId: Long) {
         scope.launch {
@@ -186,6 +288,9 @@ class BotRuntimeEngine(
             existing.heartbeatJob?.cancel()
             existing.schedulerJob?.cancel()
             existing.webSocket?.close(1000, "Stopped by user")
+        }
+        guildBotIds.entries.filter { it.value == botId }.forEach { (gId, _) ->
+            advancedRouter.musicEngine.onBotRuntimeStopped(gId)
         }
         updateSnapshot(botId) {
             it.copy(
@@ -308,6 +413,8 @@ class BotRuntimeEngine(
         when (eventName) {
             "READY" -> {
                 val user = d.optJSONObject("user")
+                val botUserId = user?.optString("id", "").orEmpty()
+                if (botUserId.isNotBlank()) botUserIds[bot.id] = botUserId
                 val tag = user?.optString("username", latestBot.name) ?: latestBot.name
                 val guildsCount = d.optJSONArray("guilds")?.length() ?: 0
                 session.startedAtMs = System.currentTimeMillis()
@@ -332,6 +439,20 @@ class BotRuntimeEngine(
             "GUILD_CREATE" -> {
                 val guildId = d.optString("id", "")
                 if (guildId.isNotBlank()) {
+                    guildBotIds[guildId] = bot.id
+                    val voiceStatesArr = d.optJSONArray("voice_states")
+                    val guildVoiceMap = guildVoiceStates.getOrPut(guildId) { ConcurrentHashMap() }
+                    if (voiceStatesArr != null) {
+                        for (i in 0 until voiceStatesArr.length()) {
+                            val vs = voiceStatesArr.optJSONObject(i) ?: continue
+                            val vsUserId = vs.optString("user_id", "")
+                            val vsChId = vs.optString("channel_id", "").takeIf { it != "null" && it.isNotBlank() }
+                            if (vsUserId.isNotBlank() && vsChId != null) {
+                                guildVoiceMap[vsUserId] = vsChId
+                            }
+                        }
+                    }
+
                     val guildName = d.optString("name", "Discord Server")
                     val memberCount = d.optInt("member_count", 0)
                         .takeIf { it > 0 } ?: d.optInt("approximate_member_count", 0)
@@ -345,7 +466,7 @@ class BotRuntimeEngine(
                             for (i in 0 until channelsArr.length()) {
                                 val ch = channelsArr.optJSONObject(i) ?: continue
                                 val type = ch.optInt("type", -1)
-                                if (type == 0 || type == 5) {
+                                if (type == 0 || type == 5 || type == 2 || type == 13) {
                                     add(
                                         com.example.data.model.DiscordChannelSummary(
                                             id = ch.optString("id"),
@@ -426,9 +547,79 @@ class BotRuntimeEngine(
             "MESSAGE_REACTION_REMOVE" -> {
                 advancedRouter.onReactionEvent(latestBot, rawToken, d, isAdd = false)
             }
-            "CHANNEL_CREATE", "CHANNEL_DELETE", "CHANNEL_UPDATE", "VOICE_STATE_UPDATE" -> {
+            "CHANNEL_CREATE", "CHANNEL_DELETE", "CHANNEL_UPDATE" -> {
                 advancedRouter.logGatewayServerEvent(latestBot, rawToken, eventName, d)
             }
+            "VOICE_STATE_UPDATE" -> {
+                val guildId = d.optString("guild_id", "")
+                val userId = d.optString("user_id", "")
+                val chId = if (d.isNull("channel_id")) null else d.optString("channel_id", "").takeIf { it.isNotBlank() && it != "null" }
+                val sessId = d.optString("session_id", "")
+                if (guildId.isNotBlank() && userId.isNotBlank()) {
+                    guildBotIds[guildId] = bot.id
+                    val map = guildVoiceStates.getOrPut(guildId) { ConcurrentHashMap() }
+                    if (chId != null) map[userId] = chId else map.remove(userId)
+
+                    val myBotUserId = botUserIds[bot.id]
+                    if (userId == myBotUserId) {
+                        val key = "${bot.id}:$guildId"
+                        if (chId == null) {
+                            botVoicePartials.remove(key)
+                            advancedRouter.musicEngine.onVoiceDisconnected(guildId)
+                        } else {
+                            val partial = botVoicePartials.getOrPut(key) { VoiceSessionPartial() }
+                            synchronized(partial) {
+                                partial.channelId = chId
+                                if (sessId.isNotBlank()) partial.sessionId = sessId
+                            }
+                            tryCompleteVoiceHandshake(bot.id, guildId, myBotUserId)
+                        }
+                    }
+                }
+                advancedRouter.logGatewayServerEvent(latestBot, rawToken, eventName, d)
+            }
+            "VOICE_SERVER_UPDATE" -> {
+                val guildId = d.optString("guild_id", "")
+                val vToken = d.optString("token", "")
+                val endpoint = if (d.isNull("endpoint")) "" else d.optString("endpoint", "")
+                val myBotUserId = botUserIds[bot.id].orEmpty()
+                if (guildId.isNotBlank() && vToken.isNotBlank() && endpoint.isNotBlank()) {
+                    val key = "${bot.id}:$guildId"
+                    val partial = botVoicePartials.getOrPut(key) { VoiceSessionPartial() }
+                    synchronized(partial) {
+                        partial.token = vToken
+                        partial.endpoint = endpoint
+                    }
+                    tryCompleteVoiceHandshake(bot.id, guildId, myBotUserId)
+                }
+            }
+        }
+    }
+
+    private fun tryCompleteVoiceHandshake(botId: Long, guildId: String, botUserId: String) {
+        if (botUserId.isBlank()) return
+        val key = "$botId:$guildId"
+        val partial = botVoicePartials[key] ?: return
+        val waiter = voiceHandshakeWaiters[key] ?: return
+        val handshake = synchronized(partial) {
+            val ch = partial.channelId
+            val sess = partial.sessionId
+            val tok = partial.token
+            val ep = partial.endpoint
+            if (!ch.isNullOrBlank() && !sess.isNullOrBlank() && !tok.isNullOrBlank() && !ep.isNullOrBlank()) {
+                DiscordVoiceHandshake(
+                    botId = botId,
+                    guildId = guildId,
+                    channelId = ch,
+                    botUserId = botUserId,
+                    sessionId = sess,
+                    token = tok,
+                    endpoint = ep
+                )
+            } else null
+        }
+        if (handshake != null && !waiter.isCompleted) {
+            waiter.complete(handshake)
         }
     }
 
