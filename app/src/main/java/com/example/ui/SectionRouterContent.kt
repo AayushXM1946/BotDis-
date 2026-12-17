@@ -22,6 +22,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.BotProjectEntity
 import com.example.data.model.StudioDashboardSection
 import com.example.ui.components.StudioCard
+import com.example.ui.screens.AdminAndProfileScreen
+import com.example.ui.screens.AiBuilderScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.ApiAccessAndBackupsScreen
 import com.example.ui.screens.AutomationBuilderScreen
@@ -32,6 +34,7 @@ import com.example.ui.screens.CloudHostingScreen
 import com.example.ui.screens.CommandBuilderScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EmbedBuilderScreen
+import com.example.ui.screens.ExploreTemplatesScreen
 import com.example.ui.screens.GiveawaysScreen
 import com.example.ui.screens.LevelingScreen
 import com.example.ui.screens.LoggingScreen
@@ -102,6 +105,16 @@ fun RenderDashboardSection(
     val apiKeys by viewModel.apiKeys.collectAsStateWithLifecycle()
     val cloudLogs by viewModel.cloudTerminalLogs.collectAsStateWithLifecycle()
     val newlyGeneratedApiKey by viewModel.newlyGeneratedApiKey.collectAsStateWithLifecycle()
+    val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
+    val exploreTemplates by viewModel.exploreTemplates.collectAsStateWithLifecycle()
+    val blockedTargets by viewModel.blockedTargets.collectAsStateWithLifecycle()
+    val modReports by viewModel.modReports.collectAsStateWithLifecycle()
+    val activeStickyMessages by viewModel.activeStickyMessages.collectAsStateWithLifecycle()
+    val aiPrompt by viewModel.aiPrompt.collectAsStateWithLifecycle()
+    val aiGeneratedCode by viewModel.aiGeneratedCode.collectAsStateWithLifecycle()
+    val aiBlueprint by viewModel.aiBlueprint.collectAsStateWithLifecycle()
+    val aiErrorMessage by viewModel.aiErrorMessage.collectAsStateWithLifecycle()
+    val isAiStreaming by viewModel.isAiStreaming.collectAsStateWithLifecycle()
 
     when (section) {
         StudioDashboardSection.OVERVIEW -> {
@@ -126,7 +139,69 @@ fun RenderDashboardSection(
                 onDeleteBot = viewModel::deleteBot,
                 onOpenCloudHosting = { onNavigateSection(StudioDashboardSection.CLOUD_HOSTING) },
                 onOpenAnalytics = { onNavigateSection(StudioDashboardSection.ANALYTICS) },
-                onOpenVipPlans = { onNavigateSection(StudioDashboardSection.VIP_MEMBERSHIP) }
+                onOpenVipPlans = { onNavigateSection(StudioDashboardSection.VIP_MEMBERSHIP) },
+                exploreTemplates = exploreTemplates,
+                onOpenAiBuilder = { onNavigateSection(StudioDashboardSection.AI_BUILDER) },
+                onOpenExploreTemplates = { onNavigateSection(StudioDashboardSection.EXPLORE_TEMPLATES) },
+                onUseExploreTemplate = { tpl ->
+                    viewModel.useExploreTemplate(tpl) {
+                        onNavigateSection(StudioDashboardSection.OVERVIEW)
+                    }
+                }
+            )
+            return
+        }
+        StudioDashboardSection.AI_BUILDER -> {
+            AiBuilderScreen(
+                activeBot = activeBot,
+                prompt = aiPrompt,
+                generatedCode = aiGeneratedCode,
+                blueprint = aiBlueprint,
+                errorMessage = aiErrorMessage,
+                isStreaming = isAiStreaming,
+                isBusy = isBusy,
+                onPromptChange = viewModel::updateAiPrompt,
+                onGenerate = viewModel::generateAiBot,
+                onFixCode = viewModel::fixAiBotCode,
+                onDeployToActiveBot = viewModel::deployAiBlueprintToActiveBot,
+                onOpenWizard = { onOpenWizard(true) }
+            )
+            return
+        }
+        StudioDashboardSection.EXPLORE_TEMPLATES -> {
+            ExploreTemplatesScreen(
+                activeBot = activeBot,
+                templates = exploreTemplates,
+                isBusy = isBusy,
+                onUseTemplate = { tpl ->
+                    viewModel.useExploreTemplate(tpl) {
+                        onNavigateSection(StudioDashboardSection.OVERVIEW)
+                    }
+                },
+                onPublishActiveBot = viewModel::publishActiveBotAsTemplate,
+                onLikeTemplate = viewModel::likeTemplate
+            )
+            return
+        }
+        StudioDashboardSection.ADMIN_PANEL -> {
+            AdminAndProfileScreen(
+                user = user,
+                activeBot = activeBot,
+                isDarkTheme = sessionState.isDarkTheme,
+                stickyMessages = activeStickyMessages,
+                blockedTargets = blockedTargets,
+                modReports = modReports,
+                templates = exploreTemplates,
+                onToggleDarkTheme = viewModel::toggleDarkTheme,
+                onDeleteAccount = viewModel::deleteWorkspaceAccount,
+                onSaveSticky = viewModel::saveStickyMessage,
+                onDeleteSticky = viewModel::deleteStickyMessage,
+                onBlockTarget = viewModel::blockTarget,
+                onUnblockTarget = viewModel::unblockTarget,
+                onSubmitReport = viewModel::submitReport,
+                onResolveReport = viewModel::resolveReport,
+                onToggleTemplateFeatured = viewModel::toggleTemplateFeatured,
+                onDeleteTemplate = viewModel::deleteTemplate
             )
             return
         }
@@ -420,6 +495,9 @@ fun RenderDashboardSection(
             onExportNodeJs = { viewModel.exportNodeJsBundle(bot.id) }
         )
         StudioDashboardSection.OVERVIEW,
+        StudioDashboardSection.AI_BUILDER,
+        StudioDashboardSection.EXPLORE_TEMPLATES,
+        StudioDashboardSection.ADMIN_PANEL,
         StudioDashboardSection.BOT_PROFILE,
         StudioDashboardSection.BOT_PRESENCE,
         StudioDashboardSection.CLOUD_HOSTING,

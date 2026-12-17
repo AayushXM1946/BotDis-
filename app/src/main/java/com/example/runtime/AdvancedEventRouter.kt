@@ -1,5 +1,6 @@
 package com.example.runtime
 
+import com.example.ai.ReXTerAiService
 import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotProjectEntity
 import com.example.data.local.MemberXpEntity
@@ -11,6 +12,7 @@ import com.example.data.model.StudioDashboardSection
 import com.example.data.model.StudioJson
 import com.example.data.repository.AdvancedModulesRepository
 import com.example.data.repository.BotStudioRepository
+import com.example.data.repository.ReXTerRepository
 import com.example.data.repository.UltimateFeaturesRepository
 import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
@@ -21,18 +23,24 @@ import kotlin.random.Random
 
 /**
  * Handles all advanced Sapphire, ProBot, nQN, Music, Ticket, Giveaway, Leveling, Logging,
- * Autoresponder, Role Panel, TempBan, Economy Rewards & Backup Discord interactions.
+ * Autoresponder, Role Panel, TempBan, Economy, AFK, Sticky, Ghost Ping & AI interactions.
  */
 class AdvancedEventRouter(
     private val baseRepo: BotStudioRepository,
     private val advRepo: AdvancedModulesRepository,
     private val ultimateRepo: UltimateFeaturesRepository,
+    private val rexterRepo: ReXTerRepository,
+    private val aiService: ReXTerAiService,
     private val restClient: DiscordRestClient,
     val musicEngine: LegalMusicPlayerEngine
 ) {
     private val autoresponderCooldowns = ConcurrentHashMap<String, Long>()
+    private val rexterCommandHandlers = ReXTerCommandHandlers(baseRepo, advRepo, rexterRepo, aiService, restClient)
 
-    // --- 1. Message-driven XP Leveling + Autoresponders ---
+    suspend fun isBlocked(guildId: String, userId: String): Boolean =
+        rexterRepo.isTargetBlocked(guildId, userId)
+
+    // --- 1. Message-driven XP Leveling + Autoresponders + AFK + Sticky ---
     suspend fun onMessageReceived(
         bot: BotProjectEntity,
         rawToken: String,
@@ -42,9 +50,26 @@ class AdvancedEventRouter(
         userId: String,
         username: String,
         memberRoleIds: List<String>,
-        content: String
+        content: String,
+        mentionedUserIds: List<String> = emptyList()
     ) {
         if (guildId.isBlank() || userId.isBlank()) return
+
+        // Clear AFK if author speaks (unless they just ran afk)
+        if (!content.lowercase().contains("afk")) {
+            val authorAfk = rexterRepo.getAfk(bot.id, guildId, userId)
+            if (authorAfk != null) {
+                rexterRepo.clearAfk(bot.id, guildId, userId)
+                restClient.sendChannelMessage(rawToken, channelId, content = "👋 Welcome back <@$userId>, I removed your AFK status.")
+            }
+        }
+        // Notify when an AFK member is pinged
+        for (mentionedId in mentionedUserIds.distinct().take(3)) {
+            val afk = rexterRepo.getAfk(bot.id, guildId, mentionedId)
+            if (afk != null) {
+                restClient.sendChannelMessage(rawToken, channelId, content = "💤 **${afk.username}** is currently AFK: *${afk.reason}*")
+            }
+        }
 
         // Leveling & XP system
         if (advRepo.isModuleEnabledForServer(bot.id, guildId, StudioDashboardSection.LEVELING)) {
@@ -54,6 +79,24 @@ class AdvancedEventRouter(
         // Custom Autoresponders
         if (advRepo.isModuleEnabledForServer(bot.id, guildId, StudioDashboardSection.AUTORESPONDER)) {
             processAutoresponders(bot, rawToken, guildId, channelId, messageId, userId, username, memberRoleIds, content)
+        }
+
+        // Sticky Message re-post
+        val sticky = rexterRepo.getStickyMessage(bot.id, channelId)
+        if (sticky != null) {
+            sticky.lastMessageId?.takeIf { it.isNotBlank() }?.let { prevId ->
+                restClient.deleteMessage(rawToken, channelId, prevId)
+            }
+            val stickyEmbed = JSONObject().apply {
+                put("title", "📌 ${sticky.title.ifBlank { "Sticky Note" }}")
+                put("description", sticky.content)
+                put("color", DiscordRestClient.parseHexColorInt(bot.embedColorHex))
+                put("footer", JSONObject().put("text", bot.embedFooterText.ifBlank { "Made by ReXTer" }))
+            }
+            val posted = restClient.sendChannelMessage(rawToken, channelId, embed = stickyEmbed)
+            if (posted is DiscordApiResult.Success && posted.data.isNotBlank()) {
+                rexterRepo.saveStickyMessage(sticky.copy(lastMessageId = posted.data))
+            }
         }
     }
 
@@ -341,11 +384,18 @@ class AdvancedEventRouter(
 
         val (enabled, title, desc, color) = when (eventName) {
             "MESSAGE_UPDATE" -> Quad(cfg.logMessageEdits, "Message Edited", "Channel <#${payload.optString("channel_id")}>\nNew content: ${payload.optString("content", "(embed/attachment)").take(500)}", 0xF0B232)
-            "MESSAGE_DELETE" -> Quad(cfg.logMessageDeletes, "Message Deleted", "Message `${payload.optString("id")}` deleted in <#${payload.optString("channel_id")}>", 0xF23F43)
+            "MESSAGE_DELETE" -> {
+                val mentions = payload.optJSONArray("mentions")
+                val ghostNotice = if (mentions != null && mentions.length() > 0) {
+                    val target = mentions.optJSONObject(0)?.optString("id", "").orEmpty()
+                    "\n👻 **Ghost Ping Detected!** Mentioned ${if (target.isNotBlank()) "<@$target>" else "a member"} before deletion."
+                } else ""
+                Quad(cfg.logMessageDeletes, if (ghostNotice.isNotBlank()) "👻 Ghost Ping / Message Deleted" else "Message Deleted", "Message `${payload.optString("id")}` deleted in <#${payload.optString("channel_id")}>$ghostNotice", 0xF23F43)
+            }
             "GUILD_MEMBER_ADD" -> Quad(cfg.logMemberJoins, "Member Joined", "<@${payload.optJSONObject("user")?.optString("id")}> joined the server.", 0x23A55A)
             "GUILD_MEMBER_REMOVE" -> Quad(cfg.logMemberLeaves, "Member Left", "**${payload.optJSONObject("user")?.optString("username", "Member")}** left the server.", 0xF23F43)
-            "GUILD_MEMBER_UPDATE" -> Quad(cfg.logRoleChanges || cfg.logNicknameChanges, "Member Updated", "<@${payload.optJSONObject("user")?.optString("id")}> roles or nickname updated (`nick=${payload.optString("nick", "unchanged")}`).", 0x5865F2)
-            "CHANNEL_CREATE", "CHANNEL_DELETE", "CHANNEL_UPDATE" -> Quad(cfg.logChannelChanges, "Channel Event ($eventName)", "Channel **#${payload.optString("name", payload.optString("id"))}** updated.", 0x5865F2)
+            "GUILD_MEMBER_UPDATE" -> Quad(cfg.logRoleChanges || cfg.logNicknameChanges, "Member Updated", "<@${payload.optJSONObject("user")?.optString("id")}> roles or nickname updated (`nick=${payload.optString("nick", "unchanged")}`).", 0x00FFFF)
+            "CHANNEL_CREATE", "CHANNEL_DELETE", "CHANNEL_UPDATE" -> Quad(cfg.logChannelChanges, "Channel Event ($eventName)", "Channel **#${payload.optString("name", payload.optString("id"))}** updated.", 0x00FFFF)
             "VOICE_STATE_UPDATE" -> Quad(cfg.logVoiceActivity, "Voice Activity", "<@${payload.optString("user_id")}> updated voice channel (<#${payload.optString("channel_id", "disconnected")}>).", 0x00A8FC)
             else -> Quad(false, "", "", 0)
         }
@@ -355,6 +405,7 @@ class AdvancedEventRouter(
             put("title", title)
             put("description", desc)
             put("color", color)
+            put("footer", JSONObject().put("text", bot.embedFooterText.ifBlank { "Made by ReXTer" }))
         }
         restClient.sendChannelMessage(rawToken, cfg.defaultLogChannelId, embed = embed)
     }
@@ -400,8 +451,27 @@ class AdvancedEventRouter(
         options: Map<String, String>,
         gatewayLatencyMs: Long,
         startedAtMs: Long,
+        interactionAppId: String? = null,
+        interactionToken: String? = null,
         replyHandler: suspend (String?, JSONObject?, JSONArray?, Boolean) -> DiscordApiResult<Unit>
     ): Boolean? {
+        val rexHandled = rexterCommandHandlers.handle(
+            bot = bot,
+            cmd = cmd,
+            rawToken = rawToken,
+            guildId = guildId,
+            channelId = channelId,
+            invokerId = invokerId,
+            invokerName = invokerName,
+            options = options,
+            gatewayLatencyMs = gatewayLatencyMs,
+            startedAtMs = startedAtMs,
+            interactionAppId = interactionAppId,
+            interactionToken = interactionToken,
+            replyHandler = replyHandler
+        )
+        if (rexHandled != null) return rexHandled
+
         val name = cmd.name.lowercase()
         val res: DiscordApiResult<Unit> = when (name) {
             "banner" -> {

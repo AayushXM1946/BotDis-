@@ -119,6 +119,51 @@ class AuthRepository(
         AuthResult.Success(user)
     }
 
+    suspend fun enterGuestDemoMode(): AuthResult = withContext(Dispatchers.IO) {
+        val guestEmail = "guest@rexter.local"
+        val existing = userDao.findByEmail(guestEmail)
+        val guestUser = if (existing != null) {
+            existing
+        } else {
+            val newId = userDao.insert(
+                UserEntity(
+                    email = guestEmail,
+                    displayName = "Guest Explorer",
+                    passwordHash = "guest_demo_session",
+                    passwordSalt = "guest_demo_salt",
+                    isGuest = true
+                )
+            )
+            userDao.findById(newId)
+                ?: return@withContext AuthResult.Error("Unable to create Guest Demo workspace.")
+        }
+        val token = PasswordHasher.generateSessionToken()
+        sessionPreferences.saveSession(guestUser.id, token)
+        analyticsDao.insertLog(
+            ActivityLogEntity(
+                botId = null,
+                level = "AUDIT",
+                category = "AUTH",
+                message = "Entered ReXTer Guest Demo Mode"
+            )
+        )
+        AuthResult.Success(guestUser)
+    }
+
+    suspend fun deleteAccount(userId: Long, adminDao: com.example.data.local.AdminModerationDao) =
+        withContext(Dispatchers.IO) {
+            adminDao.deleteUserById(userId)
+            analyticsDao.insertLog(
+                ActivityLogEntity(
+                    botId = null,
+                    level = "AUDIT",
+                    category = "AUTH",
+                    message = "Deleted local ReXTer workspace account #$userId and all owned bots"
+                )
+            )
+            sessionPreferences.clearSession()
+        }
+
     suspend fun signOut() {
         analyticsDao.insertLog(
             ActivityLogEntity(

@@ -35,7 +35,10 @@ enum class StudioDashboardSection(
     EMBEDS("embeds", "Embeds", "Visual Discord embed designer & live dispatch", true, "Core"),
     AUTOMATION("automation", "Automation", "Multi-step event trigger -> action pipelines", true, "Core"),
     BOT_SETTINGS("bot_settings", "Bot Settings", "Profile, Keystore vault, roles, runtime & export", false, "Server & Settings"),
-    ANALYTICS("analytics", "Analytics", "Real collected telemetry & command usage charts", false, "Server & Settings")
+    ANALYTICS("analytics", "Analytics", "Real collected telemetry & command usage charts", false, "Server & Settings"),
+    AI_BUILDER("ai_builder", "ReXTer AI Builder", "Describe your bot -> discord.js v14 code & 1-tap deploy", false, "AI & Templates"),
+    EXPLORE_TEMPLATES("explore_templates", "Explore Templates", "Browse presets, like templates & publish your bot", false, "AI & Templates"),
+    ADMIN_PANEL("admin_panel", "Safety, Admin & Profile", "Sticky notes, blocked IDs, reports & account deletion", false, "Cloud & Account")
 }
 
 @JsonClass(generateAdapter = true)

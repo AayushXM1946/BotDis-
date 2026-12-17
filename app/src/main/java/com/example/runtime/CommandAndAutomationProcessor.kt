@@ -16,6 +16,11 @@ import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
 import com.example.security.EncryptedTokenVault
 import com.example.security.PasswordHasher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -33,6 +38,8 @@ class CommandAndAutomationProcessor(
     private val spamBuckets = ConcurrentHashMap<String, MutableList<Long>>()
     private val lastMessageNormalized = ConcurrentHashMap<String, String>()
     private val raidJoinBuckets = ConcurrentHashMap<String, MutableList<Long>>()
+    private val autoDeleteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val aiCommandNames = setOf("ai", "ai-story", "ai-meme", "ai-quiz", "ai-code", "ai-translate", "imagine")
 
     suspend fun handleInteractionCreate(
         bot: BotProjectEntity,
@@ -44,6 +51,7 @@ class CommandAndAutomationProcessor(
         val type = payload.optInt("type", 0)
         val interactionId = payload.optString("id")
         val interactionToken = payload.optString("token")
+        val applicationId = payload.optString("application_id")
         val guildId = payload.optString("guild_id", "")
         val channelId = payload.optString("channel_id", "")
         val memberObj = payload.optJSONObject("member")
@@ -52,6 +60,8 @@ class CommandAndAutomationProcessor(
         val username = userObj?.optString("username", "User") ?: "User"
         val memberPerms = memberObj?.optString("permissions", "0")?.toLongOrNull() ?: 0L
         val memberRoleIds = extractRoleIds(memberObj)
+
+        if (advancedRouter.isBlocked(guildId, userId)) return
 
         if (type == 3) {
             // MESSAGE_COMPONENT (Button or Select Menu interaction)
@@ -123,6 +133,28 @@ class CommandAndAutomationProcessor(
             return
         }
 
+        // Check per-command allowed channels & allowed roles
+        val allowedChannels = cmd.allowedChannelIdsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (allowedChannels.isNotEmpty() && channelId !in allowedChannels) {
+            restClient.respondToInteraction(
+                interactionId,
+                interactionToken,
+                content = "`/${cmd.name}` is restricted to specific channels configured in ReXTer.",
+                ephemeral = true
+            )
+            return
+        }
+        val allowedRoles = cmd.allowedRoleIdsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (allowedRoles.isNotEmpty() && memberRoleIds.none { it in allowedRoles }) {
+            restClient.respondToInteraction(
+                interactionId,
+                interactionToken,
+                content = "You need an authorized role to run `/${cmd.name}`.",
+                ephemeral = true
+            )
+            return
+        }
+
         // Check per-user cooldown
         val remainingSec = checkAndSetCooldown(bot.id, cmd.name, userId, cmd.cooldownSeconds)
         if (remainingSec > 0) {
@@ -145,6 +177,11 @@ class CommandAndAutomationProcessor(
         }
         val resolvedUsers = data.optJSONObject("resolved")?.optJSONObject("users")
 
+        val isDeferredAi = cmd.name.lowercase() in aiCommandNames && applicationId.isNotBlank()
+        if (isDeferredAi) {
+            restClient.deferInteraction(interactionId, interactionToken, ephemeral = false)
+        }
+
         val success = executeCommandLogic(
             bot = bot,
             cmd = cmd,
@@ -160,8 +197,14 @@ class CommandAndAutomationProcessor(
             resolvedUsers = resolvedUsers,
             gatewayLatencyMs = gatewayLatencyMs,
             startedAtMs = startedAtMs,
+            interactionAppId = applicationId.takeIf { isDeferredAi },
+            interactionToken = interactionToken.takeIf { isDeferredAi },
             replyHandler = { text, embed, components, ephemeral ->
-                restClient.respondToInteraction(interactionId, interactionToken, text, embed, components, ephemeral)
+                if (isDeferredAi) {
+                    restClient.editInteractionReply(applicationId, interactionToken, text, embed, components)
+                } else {
+                    restClient.respondToInteraction(interactionId, interactionToken, text, embed, components, ephemeral)
+                }
             }
         )
 
@@ -202,7 +245,17 @@ class CommandAndAutomationProcessor(
         val userId = author.optString("id", "")
         val username = author.optString("username", "Member")
 
+        if (advancedRouter.isBlocked(guildId, userId)) return
+
         val memberRoleIds = extractRoleIds(payload.optJSONObject("member"))
+        val mentionsArr = payload.optJSONArray("mentions")
+        val mentionedIds = buildList {
+            if (mentionsArr != null) {
+                for (i in 0 until mentionsArr.length()) {
+                    mentionsArr.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+        }
 
         // 1. Moderation Shield (Anti-Spam, Anti-Link, Word Filter)
         val server = if (guildId.isNotEmpty()) repository.getServer(bot.id, guildId) else null
@@ -211,8 +264,8 @@ class CommandAndAutomationProcessor(
             if (violated) return
         }
 
-        // 1b. Leveling XP + Custom Autoresponders
-        advancedRouter.onMessageReceived(bot, rawToken, guildId, channelId, messageId, userId, username, memberRoleIds, content)
+        // 1b. Leveling XP + Custom Autoresponders + AFK + Sticky
+        advancedRouter.onMessageReceived(bot, rawToken, guildId, channelId, messageId, userId, username, memberRoleIds, content, mentionedIds)
 
         // 2. Prefix Commands (matching name or aliases)
         val activePrefix = server?.prefixOverride?.takeIf { it.isNotBlank() } ?: bot.commandPrefix
@@ -226,6 +279,11 @@ class CommandAndAutomationProcessor(
             }
             val cmd = findCommandByNameOrAlias(eligible, cmdName)
             if (cmd != null) {
+                val allowedChannels = cmd.allowedChannelIdsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                if (allowedChannels.isNotEmpty() && channelId !in allowedChannels) return
+                val allowedRoles = cmd.allowedRoleIdsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                if (allowedRoles.isNotEmpty() && memberRoleIds.none { it in allowedRoles }) return
+
                 val remainingSec = checkAndSetCooldown(bot.id, cmd.name, userId, cmd.cooldownSeconds)
                 if (remainingSec == 0L) {
                     val startMs = System.currentTimeMillis()
@@ -249,9 +307,21 @@ class CommandAndAutomationProcessor(
                         resolvedUsers = null,
                         gatewayLatencyMs = gatewayLatencyMs,
                         startedAtMs = startedAtMs,
+                        interactionAppId = null,
+                        interactionToken = null,
                         replyHandler = { text, embed, components, _ ->
                             when (val res = restClient.sendChannelMessage(rawToken, channelId, text, embed, components)) {
-                                is DiscordApiResult.Success -> DiscordApiResult.Success(Unit)
+                                is DiscordApiResult.Success -> {
+                                    if (cmd.autoDeleteSeconds > 0 && res.data.isNotBlank()) {
+                                        val sentMsgId = res.data
+                                        val delayMs = cmd.autoDeleteSeconds.coerceIn(2, 300) * 1000L
+                                        autoDeleteScope.launch {
+                                            delay(delayMs)
+                                            restClient.deleteMessage(rawToken, channelId, sentMsgId)
+                                        }
+                                    }
+                                    DiscordApiResult.Success(Unit)
+                                }
                                 is DiscordApiResult.Failure -> res
                             }
                         }
@@ -433,6 +503,8 @@ class CommandAndAutomationProcessor(
         resolvedUsers: JSONObject?,
         gatewayLatencyMs: Long,
         startedAtMs: Long,
+        interactionAppId: String? = null,
+        interactionToken: String? = null,
         replyHandler: suspend (String?, JSONObject?, JSONArray?, Boolean) -> DiscordApiResult<Unit>
     ): Boolean {
         val uptimeSec = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
@@ -465,7 +537,7 @@ class CommandAndAutomationProcessor(
             }
         }
 
-        // Delegate to Advanced Router (17 Music commands, ProBot/nQN utilities, Tickets, Leveling, Rules)
+        // Delegate to Advanced Router (ReXTer 90+ commands, AI, Economy, Games, Music, Tickets, Leveling)
         val advOutcome = advancedRouter.tryHandleAdvancedCommand(
             bot = bot,
             cmd = cmd,
@@ -478,6 +550,8 @@ class CommandAndAutomationProcessor(
             options = options,
             gatewayLatencyMs = gatewayLatencyMs,
             startedAtMs = startedAtMs,
+            interactionAppId = interactionAppId,
+            interactionToken = interactionToken,
             replyHandler = replyHandler
         )
         if (advOutcome != null) return advOutcome

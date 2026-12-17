@@ -192,7 +192,7 @@ class DiscordRestClient(
     ): DiscordApiResult<Int> {
         val slashCommands = commands.filter {
             it.enabled && (it.triggerType == CommandTriggerType.SLASH.name || it.triggerType == CommandTriggerType.BOTH.name)
-        }
+        }.take(100)
         val payload = JSONArray()
         for (cmd in slashCommands) {
             val safeName = EncryptedTokenVault.sanitizeDiscordCommandName(cmd.name)
@@ -251,6 +251,50 @@ class DiscordRestClient(
         }
     }
 
+    suspend fun sendChannelImage(
+        rawToken: String,
+        channelId: String,
+        pngBytes: ByteArray,
+        fileName: String = "rexter_imagine.png",
+        content: String? = null,
+        embed: JSONObject? = null
+    ): DiscordApiResult<String> = withContext(Dispatchers.IO) {
+        try {
+            val payloadJson = JSONObject().apply {
+                if (!content.isNullOrBlank()) put("content", content.take(2000))
+                if (embed != null) {
+                    embed.put("image", JSONObject().put("url", "attachment://$fileName"))
+                    put("embeds", JSONArray().put(embed))
+                }
+            }
+            val multipart = okhttp3.MultipartBody.Builder()
+                .setType(okhttp3.MultipartBody.FORM)
+                .addFormDataPart("payload_json", payloadJson.toString())
+                .addFormDataPart(
+                    "files[0]",
+                    fileName,
+                    pngBytes.toRequestBody("image/png".toMediaType())
+                )
+                .build()
+            val req = Request.Builder()
+                .url("$baseUrl/channels/$channelId/messages")
+                .header("User-Agent", userAgent)
+                .header("Authorization", "Bot ${rawToken.trim()}")
+                .post(multipart)
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    DiscordApiResult.Success(runCatching { JSONObject(body).optString("id") }.getOrDefault(""))
+                } else {
+                    DiscordApiResult.Failure(resp.code, "Image upload failed (HTTP ${resp.code})")
+                }
+            }
+        } catch (e: Exception) {
+            DiscordApiResult.Failure(-1, e.message ?: "Failed to upload image to Discord.")
+        }
+    }
+
     suspend fun respondToInteraction(
         interactionId: String,
         interactionToken: String,
@@ -279,6 +323,82 @@ class DiscordRestClient(
         ) {
             is DiscordApiResult.Success -> DiscordApiResult.Success(Unit)
             is DiscordApiResult.Failure -> res
+        }
+    }
+
+    suspend fun deferInteraction(
+        interactionId: String,
+        interactionToken: String,
+        ephemeral: Boolean = false
+    ): DiscordApiResult<Unit> {
+        val body = JSONObject().apply {
+            put("type", 5) // DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE
+            if (ephemeral) put("data", JSONObject().put("flags", 64))
+        }
+        return when (
+            val res = executeJson(
+                method = "POST",
+                path = "/interactions/$interactionId/$interactionToken/callback",
+                rawToken = null,
+                bodyJson = body.toString()
+            )
+        ) {
+            is DiscordApiResult.Success -> DiscordApiResult.Success(Unit)
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
+    suspend fun editInteractionReply(
+        applicationId: String,
+        interactionToken: String,
+        content: String? = null,
+        embed: JSONObject? = null,
+        components: JSONArray? = null
+    ): DiscordApiResult<Unit> {
+        val body = JSONObject().apply {
+            if (!content.isNullOrBlank()) put("content", content.take(2000))
+            if (embed != null) put("embeds", JSONArray().put(embed))
+            if (components != null && components.length() > 0) put("components", components)
+        }
+        return when (
+            val res = executeJson(
+                method = "PATCH",
+                path = "/webhooks/$applicationId/$interactionToken/messages/@original",
+                rawToken = null,
+                bodyJson = body.toString()
+            )
+        ) {
+            is DiscordApiResult.Success -> DiscordApiResult.Success(Unit)
+            is DiscordApiResult.Failure -> res
+        }
+    }
+
+    suspend fun editInteractionWithImage(
+        applicationId: String,
+        interactionToken: String,
+        pngBytes: ByteArray,
+        fileName: String = "rexter_imagine.png",
+        embed: JSONObject
+    ): DiscordApiResult<Unit> = withContext(Dispatchers.IO) {
+        try {
+            embed.put("image", JSONObject().put("url", "attachment://$fileName"))
+            val payloadJson = JSONObject().put("embeds", JSONArray().put(embed))
+            val multipart = okhttp3.MultipartBody.Builder()
+                .setType(okhttp3.MultipartBody.FORM)
+                .addFormDataPart("payload_json", payloadJson.toString())
+                .addFormDataPart("files[0]", fileName, pngBytes.toRequestBody("image/png".toMediaType()))
+                .build()
+            val req = Request.Builder()
+                .url("$baseUrl/webhooks/$applicationId/$interactionToken/messages/@original")
+                .header("User-Agent", userAgent)
+                .patch(multipart)
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) DiscordApiResult.Success(Unit)
+                else DiscordApiResult.Failure(resp.code, "Follow-up image upload failed (HTTP ${resp.code})")
+            }
+        } catch (e: Exception) {
+            DiscordApiResult.Failure(-1, e.message ?: "Failed to post AI artwork.")
         }
     }
 

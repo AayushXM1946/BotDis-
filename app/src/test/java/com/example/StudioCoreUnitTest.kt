@@ -68,7 +68,7 @@ class StudioCoreUnitTest {
 
     @Test
     fun advancedCatalog_includesAll17MusicCommandsAndAllDashboardSections() {
-        assertEquals(24, com.example.data.model.StudioDashboardSection.entries.size)
+        assertEquals(27, com.example.data.model.StudioDashboardSection.entries.size)
         val allNames = com.example.data.model.AdvancedBuiltInCommandsCatalog.all.map { it.name }.toSet()
         val requiredMusic = setOf(
             "play", "pause", "resume", "skip", "stop", "queue", "nowplaying",
@@ -166,5 +166,29 @@ class StudioCoreUnitTest {
 
         val mp3Res = engine.resolveLegalSource("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3", "Tester")
         assertTrue(mp3Res is com.example.runtime.MusicSourceResolution.PlayableTrack)
+    }
+
+    @Test
+    fun rexterEcosystem_presetsCatalogMathAndEntities_workCorrectly() {
+        assertEquals(20, com.example.data.model.ReXTerPresets.twentyRexAvatars.size)
+        assertEquals(20, com.example.data.model.ReXTerPresets.twentyRexAvatars.map { it.id }.toSet().size)
+        assertEquals(7, com.example.data.model.ReXTerPresets.botStyles.size)
+        assertEquals(8, com.example.data.model.ReXTerPresets.curatedExploreTemplates.size)
+
+        val specs = com.example.data.model.ReXTerCommandsCatalog.allWithCategory
+        assertTrue(specs.size >= 90)
+        val categories = specs.map { it.category }.toSet()
+        assertTrue(categories.containsAll(setOf("AI", "Games", "Economy", "Fun", "Utility", "Setup", "Music", "Moderation")))
+        val names = specs.map { it.blueprint.name }.toSet()
+        assertTrue(names.containsAll(setOf("ai", "imagine", "ai-story", "ai-quiz", "meme", "rps", "balance", "work", "calc", "remind", "afk")))
+
+        val defaultBot = com.example.data.local.BotProjectEntity(ownerUserId = 1L, name = "ReXTer Test")
+        assertEquals("#00FFFF", defaultBot.embedColorHex)
+        assertEquals("Made by ReXTer", defaultBot.embedFooterText)
+
+        assertEquals("180", com.example.runtime.ReXTerCommandHandlers.evaluateSimpleMath("24 * 7 + 12"))
+        assertEquals("42", com.example.runtime.ReXTerCommandHandlers.evaluateSimpleMath("(6 + 1) * 6"))
+        assertNull(com.example.runtime.ReXTerCommandHandlers.evaluateSimpleMath("10 / 0"))
+        assertNull(com.example.runtime.ReXTerCommandHandlers.evaluateSimpleMath("2 + bad"))
     }
 }

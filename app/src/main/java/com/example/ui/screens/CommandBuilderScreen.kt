@@ -22,7 +22,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -59,6 +62,7 @@ import com.example.data.model.CommandPipelineSpec
 import com.example.data.model.CommandResponseType
 import com.example.data.model.CommandTriggerType
 import com.example.data.model.InteractiveButtonSpec
+import com.example.data.model.ReXTerPresets
 import com.example.data.model.SelectMenuOptionSpec
 import com.example.data.model.StudioJson
 import com.example.security.EncryptedTokenVault
@@ -83,6 +87,21 @@ fun CommandBuilderScreen(
 ) {
     var editingCommand by remember { mutableStateOf<BotCommandEntity?>(null) }
     var isEditorOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var settingsTargetCmd by remember { mutableStateOf<BotCommandEntity?>(null) }
+
+    val filteredCommands = remember(commands, searchQuery, selectedCategory) {
+        val q = searchQuery.trim()
+        commands.filter { cmd ->
+            val catOk = selectedCategory == "All" || cmd.category.equals(selectedCategory, ignoreCase = true)
+            val queryOk = q.isEmpty() ||
+                cmd.name.contains(q, ignoreCase = true) ||
+                cmd.description.contains(q, ignoreCase = true) ||
+                cmd.category.contains(q, ignoreCase = true)
+            catOk && queryOk
+        }
+    }
 
     if (isEditorOpen) {
         CommandEditorView(
@@ -106,7 +125,7 @@ fun CommandBuilderScreen(
         item {
             SectionHeader(
                 title = "Command Builder",
-                subtitle = "${commands.count { it.enabled }} enabled • Slash (/) & Prefix (${bot.commandPrefix})",
+                subtitle = "${commands.count { it.enabled }}/${commands.size} enabled • Slash (/) & Prefix (${bot.commandPrefix})",
                 trailing = {
                     Button(
                         onClick = {
@@ -140,7 +159,33 @@ fun CommandBuilderScreen(
             }
         }
 
-        items(commands, key = { it.id }) { cmd ->
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text("Search ${commands.size} commands (e.g. ai, meme, play, warn)") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("commands_search_input")
+            )
+        }
+
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(ReXTerPresets.commandCategories) { cat ->
+                    val count = if (cat == "All") commands.size else commands.count { it.category.equals(cat, ignoreCase = true) }
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text("$cat ($count)") }
+                    )
+                }
+            }
+        }
+
+        items(filteredCommands, key = { it.id }) { cmd ->
             val args = remember(cmd.argumentsJson) { StudioJson.decodeArgs(cmd.argumentsJson) }
             val comps = remember(cmd.componentsJson) { StudioJson.decodeComponents(cmd.componentsJson) }
             StudioCard(modifier = Modifier.fillMaxWidth()) {
@@ -149,15 +194,17 @@ fun CommandBuilderScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    LazyRow(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CodePill("/${cmd.name}")
-                        if (cmd.isBuiltIn) {
-                            CodePill("BUILT-IN")
+                        item { CodePill("/${cmd.name}") }
+                        item { CodePill(cmd.category) }
+                        item { CodePill("${cmd.cooldownSeconds}s") }
+                        if (cmd.autoDeleteSeconds > 0) {
+                            item { CodePill("Del ${cmd.autoDeleteSeconds}s") }
                         }
-                        CodePill("${cmd.cooldownSeconds}s")
                     }
                     Switch(
                         checked = cmd.enabled,
@@ -177,11 +224,18 @@ fun CommandBuilderScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${cmd.triggerType} • ${cmd.responseType} • ${args.size} arg(s) • ${comps.buttons.size} btn(s)",
+                        text = "${cmd.requiredPermission} • ${args.size} arg(s) • ${comps.buttons.size} btn(s)",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
                     Row {
+                        IconButton(
+                            onClick = { settingsTargetCmd = cmd },
+                            modifier = Modifier.testTag("cmd_settings_${cmd.name}")
+                        ) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings for /${cmd.name}")
+                        }
                         IconButton(onClick = { editingCommand = cmd; isEditorOpen = true }) {
                             Icon(Icons.Rounded.Edit, contentDescription = "Edit /${cmd.name}")
                         }
@@ -199,6 +253,99 @@ fun CommandBuilderScreen(
             }
         }
     }
+
+    settingsTargetCmd?.let { target ->
+        CommandQuickSettingsDialog(
+            command = target,
+            onDismiss = { settingsTargetCmd = null },
+            onSave = { updated ->
+                onSaveCommand(updated)
+                settingsTargetCmd = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun CommandQuickSettingsDialog(
+    command: BotCommandEntity,
+    onDismiss: () -> Unit,
+    onSave: (BotCommandEntity) -> Unit
+) {
+    var cooldown by remember(command.id) { mutableStateOf(command.cooldownSeconds.toString()) }
+    var permission by remember(command.id) { mutableStateOf(command.requiredPermission) }
+    var allowedChannels by remember(command.id) { mutableStateOf(command.allowedChannelIdsCsv) }
+    var allowedRoles by remember(command.id) { mutableStateOf(command.allowedRoleIdsCsv) }
+    var autoDeleteSec by remember(command.id) { mutableStateOf(command.autoDeleteSeconds.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("/${command.name} Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Who can use & where it runs", style = MaterialTheme.typography.labelMedium)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(PERMISSION_OPTIONS + "ADMINISTRATOR") { perm ->
+                        FilterChip(
+                            selected = permission == perm,
+                            onClick = { permission = perm },
+                            label = { Text(perm) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cooldown,
+                        onValueChange = { cooldown = it.filter(Char::isDigit) },
+                        label = { Text("Cooldown (s)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = autoDeleteSec,
+                        onValueChange = { autoDeleteSec = it.filter(Char::isDigit) },
+                        label = { Text("Auto-delete (s)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = allowedChannels,
+                    onValueChange = { allowedChannels = it },
+                    label = { Text("Allowed Channel IDs (CSV, blank = all)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = allowedRoles,
+                    onValueChange = { allowedRoles = it },
+                    label = { Text("Allowed Role IDs (CSV, blank = all)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        command.copy(
+                            cooldownSeconds = cooldown.toIntOrNull()?.coerceIn(0, 3600) ?: 3,
+                            requiredPermission = permission,
+                            allowedChannelIdsCsv = allowedChannels.trim(),
+                            allowedRoleIdsCsv = allowedRoles.trim(),
+                            autoDeleteSeconds = autoDeleteSec.toIntOrNull()?.coerceIn(0, 300) ?: 0
+                        )
+                    )
+                }
+            ) {
+                Text("Save Settings")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -216,7 +363,7 @@ private fun CommandEditorView(
     var responseType by remember { mutableStateOf(initial?.responseType ?: CommandResponseType.TEXT.name) }
     var responseBody by remember { mutableStateOf(initial?.responseBody ?: "Hello {user}! Executed successfully.") }
     var embedTitle by remember { mutableStateOf(initial?.embedTitle ?: "") }
-    var embedColor by remember { mutableStateOf(initial?.embedColorHex ?: "#5865F2") }
+    var embedColor by remember { mutableStateOf(initial?.embedColorHex ?: "#00FFFF") }
 
     val args = remember { mutableStateListOf<CommandArgument>().apply { addAll(initial?.let { StudioJson.decodeArgs(it.argumentsJson) }.orEmpty()) } }
     val initComps = remember { initial?.let { StudioJson.decodeComponents(it.componentsJson) } ?: CommandComponentsSpec() }
@@ -648,14 +795,18 @@ private fun CommandEditorView(
                             botId = bot.id,
                             name = cleanName,
                             description = description.trim(),
+                            category = initial?.category ?: "Custom",
                             triggerType = triggerType,
                             argumentsJson = StudioJson.encodeArgs(args.toList()),
                             requiredPermission = requiredPerm,
+                            allowedChannelIdsCsv = initial?.allowedChannelIdsCsv.orEmpty(),
+                            allowedRoleIdsCsv = initial?.allowedRoleIdsCsv.orEmpty(),
+                            autoDeleteSeconds = initial?.autoDeleteSeconds ?: 0,
                             cooldownSeconds = cooldownSec,
                             responseType = responseType,
                             responseBody = responseBody,
                             embedTitle = embedTitle.trim(),
-                            embedColorHex = embedColor.trim().ifBlank { "#5865F2" },
+                            embedColorHex = embedColor.trim().ifBlank { "#00FFFF" },
                             componentsJson = StudioJson.encodeComponents(comps),
                             pipelineJson = StudioJson.encodePipeline(pipelineSpec),
                             isBuiltIn = initial?.isBuiltIn ?: false,

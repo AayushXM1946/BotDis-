@@ -8,6 +8,7 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,11 +17,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Cloud
@@ -57,10 +60,12 @@ import com.example.data.local.BotCredentialEntity
 import com.example.data.local.BotProjectEntity
 import com.example.data.model.BotActivityType
 import com.example.data.model.BotPresenceStatus
+import com.example.data.model.ReXTerPresets
 import com.example.runtime.BotRuntimeSnapshot
 import com.example.runtime.RuntimeConnectionStatus
 import com.example.ui.components.BotAvatarView
 import com.example.ui.components.CodePill
+import com.example.ui.components.RexMascotCrest
 import com.example.ui.components.RuntimeStatusBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudioCard
@@ -132,6 +137,10 @@ fun BotControlCenterScreen(
     var botName by remember(bot.id, bot.name) { mutableStateOf(bot.name) }
     var botDesc by remember(bot.id, bot.description) { mutableStateOf(bot.description) }
     var botPrefix by remember(bot.id, bot.commandPrefix) { mutableStateOf(bot.commandPrefix) }
+    var botStyle by remember(bot.id, bot.style) { mutableStateOf(bot.style) }
+    var rexAvatarId by remember(bot.id, bot.rexAvatarId) { mutableStateOf(bot.rexAvatarId) }
+    var embedColorHex by remember(bot.id, bot.embedColorHex) { mutableStateOf(bot.embedColorHex) }
+    var embedFooterText by remember(bot.id, bot.embedFooterText) { mutableStateOf(bot.embedFooterText) }
     var pendingAvatarUri by remember(bot.id, bot.avatarUri) { mutableStateOf(bot.avatarUri) }
     var pendingAvatarDataUri by remember(bot.id) { mutableStateOf<String?>(null) }
     var pendingBannerUri by remember(bot.id, bot.bannerUri) { mutableStateOf(bot.bannerUri) }
@@ -274,6 +283,47 @@ fun BotControlCenterScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
+                    Text("20 Ready ReXTer T-Rex Avatars", style = MaterialTheme.typography.labelMedium)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ReXTerPresets.twentyRexAvatars, key = { it.id }) { preset ->
+                            val selected = pendingAvatarUri == "${ReXTerPresets.AVATAR_URI_PREFIX}${preset.id}" ||
+                                (pendingAvatarUri.isNullOrBlank() && rexAvatarId == preset.id)
+                            androidx.compose.material3.Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                border = if (selected) androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .clickable {
+                                        rexAvatarId = preset.id
+                                        pendingAvatarUri = "${ReXTerPresets.AVATAR_URI_PREFIX}${preset.id}"
+                                        pendingAvatarDataUri = null
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    RexMascotCrest(preset = preset, size = 40.dp)
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(preset.badgeTag, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Bot Style", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ReXTerPresets.botStyles) { st ->
+                            FilterChip(
+                                selected = botStyle == st.key,
+                                onClick = {
+                                    botStyle = st.key
+                                    embedColorHex = st.embedColorHex
+                                },
+                                label = { Text(st.label) }
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = botName,
                         onValueChange = { botName = it.take(32) },
@@ -297,11 +347,33 @@ fun BotControlCenterScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = embedColorHex,
+                            onValueChange = { embedColorHex = it.take(7) },
+                            label = { Text("Embed Accent Color") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = embedFooterText,
+                            onValueChange = { embedFooterText = it.take(64) },
+                            label = { Text("Embed Footer Text") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1.4f)
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = {
                             onSaveAndSyncProfile(
-                                bot,
+                                bot.copy(
+                                    style = botStyle,
+                                    rexAvatarId = rexAvatarId,
+                                    embedColorHex = embedColorHex.trim().ifBlank { "#00FFFF" },
+                                    embedFooterText = embedFooterText.trim().ifBlank { "Made by ReXTer" }
+                                ),
                                 botName,
                                 botDesc,
                                 botPrefix,

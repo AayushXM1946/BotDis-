@@ -7,6 +7,7 @@ import com.example.data.local.AnalyticsEventEntity
 import com.example.data.local.BotProjectEntity
 import com.example.data.model.AutomationTriggerType
 import com.example.data.repository.BotStudioRepository
+import com.example.data.repository.ReXTerRepository
 import com.example.data.repository.UltimateFeaturesRepository
 import com.example.discord.DiscordApiResult
 import com.example.discord.DiscordRestClient
@@ -56,6 +57,7 @@ class BotRuntimeEngine(
     private val appContext: Context,
     private val repository: BotStudioRepository,
     private val ultimateRepository: UltimateFeaturesRepository,
+    private val rexterRepository: ReXTerRepository,
     private val restClient: DiscordRestClient,
     private val processor: CommandAndAutomationProcessor,
     private val advancedRouter: AdvancedEventRouter
@@ -438,6 +440,20 @@ class BotRuntimeEngine(
                 val latestBot = repository.getBot(bot.id) ?: continue
                 processor.triggerScheduledAutomations(latestBot, rawToken)
                 advancedRouter.checkAndFinishExpiredGiveaways(latestBot, rawToken)
+                // Fire due ReXTer /remind notifications
+                val dueReminders = rexterRepository.getDueReminders(latestBot.id)
+                for (rem in dueReminders) {
+                    if (rem.channelId.isNotBlank()) {
+                        val remEmbed = JSONObject().apply {
+                            put("title", "⏰ Reminder")
+                            put("description", "<@${rem.userId}> ${rem.message}")
+                            put("color", DiscordRestClient.parseHexColorInt(latestBot.embedColorHex))
+                            put("footer", JSONObject().put("text", latestBot.embedFooterText.ifBlank { "Made by ReXTer" }))
+                        }
+                        restClient.sendChannelMessage(rawToken, rem.channelId, content = "<@${rem.userId}>", embed = remEmbed)
+                    }
+                    rexterRepository.markReminderFired(rem.id)
+                }
                 // Check expired TempBans for automatic unban (#4)
                 val expiredBans = ultimateRepository.getPendingExpiredUnbans(latestBot.id)
                 for (ban in expiredBans) {
@@ -471,7 +487,7 @@ class BotRuntimeEngine(
         val intents = if (usePrivileged) standardIntents or (1 shl 1) or (1 shl 15) else standardIntents
 
         val activityObj = JSONObject().apply {
-            put("name", bot.activityText.ifBlank { "Discord Bot Studio" }.take(128))
+            put("name", bot.activityText.ifBlank { "Made with ReXTer" }.take(128))
             put("type", bot.activityType)
         }
         val presenceObj = JSONObject().apply {
@@ -487,8 +503,8 @@ class BotRuntimeEngine(
                 put("intents", intents)
                 put("properties", JSONObject().apply {
                     put("os", "android")
-                    put("browser", "DiscordBotStudio")
-                    put("device", "DiscordBotStudio")
+                    put("browser", "ReXTer")
+                    put("device", "ReXTer")
                 })
                 put("presence", presenceObj)
             })

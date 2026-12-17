@@ -1,6 +1,6 @@
 {
-  "name": "DisBoT",
-  "description": "Create, configure, run, monitor, and export live Discord bots directly from Android with hardware-backed token encryption and zero Google Sign-In.",
+  "name": "ReXTer",
+  "description": "ReXTer — All-in-one Discord Bot Maker with Gemini AI Bot Builder, 100+ commands, T-Rex avatars, Explore Templates, Automation, and live Discord Gateway v10 control.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

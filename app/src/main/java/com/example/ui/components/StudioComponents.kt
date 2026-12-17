@@ -43,7 +43,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
 import coil.compose.AsyncImage
+import com.example.data.model.ReXTerPresets
+import com.example.data.model.RexterAvatarPreset
 import com.example.runtime.RuntimeConnectionStatus
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.StudioTheme
@@ -131,14 +139,68 @@ fun RuntimeStatusBadge(
 }
 
 @Composable
+fun RexMascotCrest(
+    preset: RexterAvatarPreset,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier
+) {
+    val primary = Color(preset.primaryHex)
+    val accent = Color(preset.accentHex)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Brush.radialGradient(listOf(primary.copy(alpha = 0.28f), accent)))
+            .border(1.5.dp, primary.copy(alpha = 0.85f), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(size * 0.68f)) {
+            val w = this.size.width
+            val h = this.size.height
+            // Geometric Cyber T-Rex silhouette head + visor + jaw
+            val headPath = Path().apply {
+                moveTo(w * 0.18f, h * 0.85f)
+                lineTo(w * 0.24f, h * 0.32f)
+                lineTo(w * 0.42f, h * 0.14f)
+                lineTo(w * 0.88f, h * 0.18f)
+                lineTo(w * 0.92f, h * 0.44f)
+                lineTo(w * 0.56f, h * 0.48f)
+                lineTo(w * 0.82f, h * 0.58f)
+                lineTo(w * 0.76f, h * 0.72f)
+                lineTo(w * 0.46f, h * 0.68f)
+                lineTo(w * 0.48f, h * 0.88f)
+                close()
+            }
+            drawPath(headPath, color = primary)
+            // Cyber visor slit
+            drawRoundRect(
+                color = Color(0xFF04101A),
+                topLeft = Offset(w * 0.46f, h * 0.24f),
+                size = Size(w * 0.34f, h * 0.11f),
+                cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
+            )
+            // Glowing eye dot
+            drawCircle(
+                color = Color.White,
+                radius = w * 0.045f,
+                center = Offset(w * 0.58f, h * 0.295f)
+            )
+        }
+    }
+}
+
+@Composable
 fun BotAvatarView(
     avatarUrl: String?,
     botName: String,
     size: Dp = 44.dp,
     statusDotColor: Color? = null
 ) {
+    val preset = ReXTerPresets.findAvatar(avatarUrl)
     Box(modifier = Modifier.size(size)) {
-        if (!avatarUrl.isNullOrBlank()) {
+        if (preset != null) {
+            RexMascotCrest(preset = preset, size = size)
+        } else if (!avatarUrl.isNullOrBlank()) {
             AsyncImage(
                 model = avatarUrl,
                 contentDescription = "$botName avatar",

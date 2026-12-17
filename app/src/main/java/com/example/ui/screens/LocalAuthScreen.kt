@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -35,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -74,7 +76,8 @@ fun LocalAuthScreen(
     onToggleTheme: () -> Unit,
     onClearError: () -> Unit,
     onSignIn: (email: String, password: String) -> Unit,
-    onRegister: (displayName: String, email: String, password: String) -> Unit
+    onRegister: (displayName: String, email: String, password: String) -> Unit,
+    onGuestDemo: () -> Unit = {}
 ) {
     var isRegisterMode by rememberSaveable { mutableStateOf(!hasExistingAccounts) }
     var displayName by rememberSaveable { mutableStateOf("") }
@@ -147,8 +150,8 @@ fun LocalAuthScreen(
                     .clip(MaterialTheme.shapes.large)
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_studio_hero_1797239252853),
-                    contentDescription = "Discord Bot Studio workspace illustration",
+                    painter = painterResource(id = R.drawable.img_rexter_hero_1797491900079),
+                    contentDescription = "ReXTer Discord Bot Studio illustration",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -311,6 +314,21 @@ fun LocalAuthScreen(
                         text = if (isRegisterMode) "Create Local Workspace" else "Unlock Studio Workspace",
                         style = MaterialTheme.typography.labelLarge
                     )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = onGuestDemo,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("auth_guest_demo_button")
+                ) {
+                    Icon(Icons.Rounded.SmartToy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Continue as Guest (Try Demo Bot)")
                 }
             }
 

@@ -14,13 +14,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Poll
@@ -628,6 +631,34 @@ fun StudioSettingsHubScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Analytics")
                     }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onOpenSection(StudioDashboardSection.AI_BUILDER) },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_ai_builder_btn")
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("AI Builder")
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenSection(StudioDashboardSection.EXPLORE_TEMPLATES) },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_explore_btn")
+                    ) {
+                        Icon(Icons.Rounded.Explore, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Explore")
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { onOpenSection(StudioDashboardSection.ADMIN_PANEL) },
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_admin_panel_btn")
+                ) {
+                    Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Safety, Sticky Notes, Admin & Account Deletion")
                 }
             }
         }

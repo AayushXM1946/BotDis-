@@ -41,9 +41,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HostingPlanEntity::class,
         VipSubscriptionEntity::class,
         CloudDeploymentEntity::class,
-        StudioApiKeyEntity::class
+        StudioApiKeyEntity::class,
+        BotTemplateEntity::class,
+        EconomyAccountEntity::class,
+        AfkStatusEntity::class,
+        BotReminderEntity::class,
+        StickyMessageEntity::class,
+        BlockedTargetEntity::class,
+        ModReportEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class BotStudioDatabase : RoomDatabase() {
@@ -69,6 +76,9 @@ abstract class BotStudioDatabase : RoomDatabase() {
     abstract fun configBackupDao(): ConfigBackupDao
     abstract fun hostingAndVipDao(): HostingAndVipDao
     abstract fun studioApiKeyDao(): StudioApiKeyDao
+    abstract fun rexterTemplateDao(): ReXTerTemplateDao
+    abstract fun economyAndUtilityDao(): EconomyAndUtilityDao
+    abstract fun adminModerationDao(): AdminModerationDao
 
     companion object {
         private const val DATABASE_NAME = "discord_bot_studio.db"
@@ -451,6 +461,126 @@ abstract class BotStudioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE users ADD COLUMN isGuest INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE bot_projects ADD COLUMN style TEXT NOT NULL DEFAULT 'ALL_IN_ONE'")
+                db.execSQL("ALTER TABLE bot_projects ADD COLUMN embedColorHex TEXT NOT NULL DEFAULT '#00FFFF'")
+                db.execSQL("ALTER TABLE bot_projects ADD COLUMN embedFooterText TEXT NOT NULL DEFAULT 'Made by ReXTer'")
+                db.execSQL("ALTER TABLE bot_projects ADD COLUMN rexAvatarId TEXT NOT NULL DEFAULT 'rex_cyber'")
+                db.execSQL("ALTER TABLE bot_projects ADD COLUMN aiGeneratedCode TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE bot_commands ADD COLUMN category TEXT NOT NULL DEFAULT 'General'")
+                db.execSQL("ALTER TABLE bot_commands ADD COLUMN allowedChannelIdsCsv TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE bot_commands ADD COLUMN allowedRoleIdsCsv TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE bot_commands ADD COLUMN autoDeleteSeconds INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS bot_templates (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        makerName TEXT NOT NULL,
+                        style TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        avatarPresetId TEXT NOT NULL,
+                        prefix TEXT NOT NULL,
+                        commandsCsv TEXT NOT NULL,
+                        likesCount INTEGER NOT NULL,
+                        usesCount INTEGER NOT NULL,
+                        isFeatured INTEGER NOT NULL,
+                        isBuiltIn INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS economy_accounts (
+                        botId INTEGER NOT NULL,
+                        guildId TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        username TEXT NOT NULL,
+                        wallet INTEGER NOT NULL,
+                        bank INTEGER NOT NULL,
+                        inventoryJson TEXT NOT NULL,
+                        lastWorkMs INTEGER NOT NULL,
+                        lastBegMs INTEGER NOT NULL,
+                        lastRobMs INTEGER NOT NULL,
+                        PRIMARY KEY(botId, guildId, userId),
+                        FOREIGN KEY(botId) REFERENCES bot_projects(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_economy_accounts_botId ON economy_accounts(botId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS afk_statuses (
+                        botId INTEGER NOT NULL,
+                        guildId TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        username TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        sinceMs INTEGER NOT NULL,
+                        PRIMARY KEY(botId, guildId, userId),
+                        FOREIGN KEY(botId) REFERENCES bot_projects(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_afk_statuses_botId ON afk_statuses(botId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS bot_reminders (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        botId INTEGER NOT NULL,
+                        guildId TEXT NOT NULL,
+                        channelId TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        triggerAtMs INTEGER NOT NULL,
+                        fired INTEGER NOT NULL,
+                        FOREIGN KEY(botId) REFERENCES bot_projects(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bot_reminders_botId ON bot_reminders(botId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bot_reminders_triggerAtMs ON bot_reminders(triggerAtMs)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS sticky_messages (
+                        botId INTEGER NOT NULL,
+                        guildId TEXT NOT NULL,
+                        channelId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        lastMessageId TEXT,
+                        enabled INTEGER NOT NULL,
+                        PRIMARY KEY(botId, channelId),
+                        FOREIGN KEY(botId) REFERENCES bot_projects(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sticky_messages_botId ON sticky_messages(botId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS blocked_targets (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        targetType TEXT NOT NULL,
+                        targetId TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_blocked_targets_targetType_targetId ON blocked_targets(targetType, targetId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS mod_reports (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        botId INTEGER,
+                        reporterName TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        details TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+            }
+        }
+
         @Volatile
         private var INSTANCE: BotStudioDatabase? = null
 
@@ -461,7 +591,7 @@ abstract class BotStudioDatabase : RoomDatabase() {
                     BotStudioDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

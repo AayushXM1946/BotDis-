@@ -95,39 +95,69 @@ class BotStudioRepository(
         ownerUserId: Long,
         name: String,
         description: String,
-        prefix: String
+        prefix: String,
+        style: String = "ALL_IN_ONE",
+        rexAvatarId: String = "rex_cyber",
+        templateCommandsCsv: String? = null
     ): Long = withContext(Dispatchers.IO) {
+        val stylePreset = com.example.data.model.ReXTerPresets.botStyles.firstOrNull { it.key == style }
+        val resolvedPrefix = prefix.trim().ifEmpty { stylePreset?.defaultPrefix ?: "!" }
+        val embedColor = stylePreset?.embedColorHex ?: "#00FFFF"
         val botId = db.botProjectDao().insert(
             BotProjectEntity(
                 ownerUserId = ownerUserId,
                 name = name.trim(),
                 description = description.trim(),
-                commandPrefix = prefix.trim().ifEmpty { "!" },
+                commandPrefix = resolvedPrefix,
+                style = stylePreset?.key ?: "ALL_IN_ONE",
+                embedColorHex = embedColor,
+                embedFooterText = "Made by ReXTer",
+                rexAvatarId = rexAvatarId,
+                avatarUri = "${com.example.data.model.ReXTerPresets.AVATAR_URI_PREFIX}$rexAvatarId",
+                presenceStatus = com.example.data.model.BotPresenceStatus.ONLINE.apiValue,
+                activityText = "Playing ReXTer • ${stylePreset?.label ?: "All-in-One"}",
                 permissionsBitfield = DiscordPermissionFlag.defaultLeastPrivilegeBitfield(),
+                welcomeEnabled = stylePreset?.welcomeEnabled ?: false,
+                moderationEnabled = stylePreset?.moderationEnabled ?: false,
                 wizardStepCompleted = 1
             )
         )
-        // Seed all 40 built-in executable commands (12 core + 17 music + 11 ProBot/nQN utility & engagement)
-        val builtInEntities = com.example.data.model.AdvancedBuiltInCommandsCatalog.all.map { blueprint ->
+        val explicitFilter = templateCommandsCsv
+            ?.split(",")
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?.takeIf { it.isNotEmpty() }
+        val styleFilter = stylePreset?.starterCommands?.takeIf { it.isNotEmpty() }?.toSet()
+
+        val builtInEntities = com.example.data.model.ReXTerCommandsCatalog.allWithCategory.map { spec ->
+            val bp = spec.blueprint
+            val isEnabled = when {
+                explicitFilter != null -> bp.name.lowercase() in explicitFilter || bp.name in listOf("ping", "help")
+                styleFilter != null -> bp.name.lowercase() in styleFilter || bp.name in listOf("ping", "help")
+                else -> true
+            }
             BotCommandEntity(
                 botId = botId,
-                name = blueprint.name,
-                description = blueprint.description,
-                triggerType = blueprint.triggerType.name,
-                argumentsJson = StudioJson.encodeArgs(blueprint.arguments),
-                requiredPermission = blueprint.requiredPermission,
-                cooldownSeconds = blueprint.cooldownSeconds,
-                responseType = blueprint.responseType.name,
-                responseBody = blueprint.responseTemplate,
-                embedTitle = "/${blueprint.name}",
+                name = bp.name,
+                description = bp.description,
+                category = spec.category,
+                triggerType = bp.triggerType.name,
+                argumentsJson = StudioJson.encodeArgs(bp.arguments),
+                requiredPermission = bp.requiredPermission,
+                cooldownSeconds = bp.cooldownSeconds,
+                responseType = bp.responseType.name,
+                responseBody = bp.responseTemplate,
+                embedTitle = "/${bp.name}",
+                embedColorHex = embedColor,
                 isBuiltIn = true,
-                enabled = true
+                enabled = isEnabled
             )
         }
         db.botCommandDao().insertAll(builtInEntities)
-        db.welcomeModerationDao().upsertWelcome(WelcomeConfigEntity(botId = botId))
+        db.welcomeModerationDao().upsertWelcome(WelcomeConfigEntity(botId = botId, embedColorHex = embedColor))
         db.welcomeModerationDao().upsertModeration(ModerationConfigEntity(botId = botId))
-        logActivity(botId, "AUDIT", "RUNTIME", "Created bot project '${name.trim()}' with 12 built-in commands")
+        logActivity(botId, "AUDIT", "RUNTIME", "Created ReXTer project '${name.trim()}' (${stylePreset?.label ?: style}) with ${builtInEntities.size} categorized commands")
         botId
     }
 

@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CardGiftcard
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ConfirmationNumber
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Key
@@ -76,6 +79,9 @@ fun iconForSection(section: StudioDashboardSection): ImageVector = when (section
     StudioDashboardSection.AUTOMATION -> Icons.Rounded.AutoFixHigh
     StudioDashboardSection.BOT_SETTINGS -> Icons.Rounded.Settings
     StudioDashboardSection.ANALYTICS -> Icons.Rounded.Analytics
+    StudioDashboardSection.AI_BUILDER -> Icons.Rounded.AutoAwesome
+    StudioDashboardSection.EXPLORE_TEMPLATES -> Icons.Rounded.Explore
+    StudioDashboardSection.ADMIN_PANEL -> Icons.Rounded.AdminPanelSettings
 }
 
 /**

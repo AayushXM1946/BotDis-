@@ -4,23 +4,28 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.ai.AiGeneratedBotBlueprint
 import com.example.data.local.ActivityLogEntity
 import com.example.data.local.AnalyticsEventEntity
 import com.example.data.local.AutomationWorkflowEntity
 import com.example.data.local.AutoresponderEntity
+import com.example.data.local.BlockedTargetEntity
 import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotCredentialEntity
 import com.example.data.local.BotProjectEntity
+import com.example.data.local.BotTemplateEntity
 import com.example.data.local.CloudDeploymentEntity
 import com.example.data.local.CommandUsageCount
 import com.example.data.local.ConfigBackupEntity
 import com.example.data.local.DiscordServerEntity
+import com.example.data.local.EconomyAccountEntity
 import com.example.data.local.EmbedTemplateEntity
 import com.example.data.local.GiveawayEntity
 import com.example.data.local.HostingPlanEntity
 import com.example.data.local.LevelingConfigEntity
 import com.example.data.local.LoggingConfigEntity
 import com.example.data.local.MemberXpEntity
+import com.example.data.local.ModReportEntity
 import com.example.data.local.ModerationConfigEntity
 import com.example.data.local.ModerationWarningEntity
 import com.example.data.local.MusicConfigEntity
@@ -30,6 +35,7 @@ import com.example.data.local.PollEntity
 import com.example.data.local.RewardProgressEntity
 import com.example.data.local.RolePanelEntity
 import com.example.data.local.ServerModuleConfigEntity
+import com.example.data.local.StickyMessageEntity
 import com.example.data.local.StudioApiKeyEntity
 import com.example.data.local.SuggestionEntity
 import com.example.data.local.TempBanEntity
@@ -76,6 +82,8 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
     private val repo = container.studioRepository
     private val advRepo = container.advancedRepository
     private val ultRepo = container.ultimateRepository
+    private val rexterRepo = container.rexterRepository
+    private val aiService = container.rexterAiService
     private val restClient = container.discordRestClient
     private val cloudClient = container.cloudHostingClient
     val runtimeEngine = container.runtimeEngine
@@ -271,6 +279,39 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // --- ReXTer Explore Templates, Economy, Sticky Notes, Admin & Gemini AI Builder ---
+    val exploreTemplates: StateFlow<List<BotTemplateEntity>> = rexterRepo.observeTemplates()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val blockedTargets: StateFlow<List<BlockedTargetEntity>> = rexterRepo.observeBlockedTargets()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val modReports: StateFlow<List<ModReportEntity>> = rexterRepo.observeReports()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeStickyMessages: StateFlow<List<StickyMessageEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) rexterRepo.observeStickyMessages(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeRichList: StateFlow<List<EconomyAccountEntity>> = activeBot
+        .flatMapLatest { bot -> if (bot != null) rexterRepo.observeRichList(bot.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _aiPrompt = MutableStateFlow("")
+    val aiPrompt: StateFlow<String> = _aiPrompt.asStateFlow()
+
+    private val _aiGeneratedCode = MutableStateFlow("")
+    val aiGeneratedCode: StateFlow<String> = _aiGeneratedCode.asStateFlow()
+
+    private val _aiBlueprint = MutableStateFlow<AiGeneratedBotBlueprint?>(null)
+    val aiBlueprint: StateFlow<AiGeneratedBotBlueprint?> = _aiBlueprint.asStateFlow()
+
+    private val _aiErrorMessage = MutableStateFlow<String?>(null)
+    val aiErrorMessage: StateFlow<String?> = _aiErrorMessage.asStateFlow()
+
+    private val _isAiStreaming = MutableStateFlow(false)
+    val isAiStreaming: StateFlow<Boolean> = _isAiStreaming.asStateFlow()
+
     private val _cloudTerminalLogs = MutableStateFlow<List<CloudTerminalLogLine>>(emptyList())
     val cloudTerminalLogs: StateFlow<List<CloudTerminalLogLine>> = _cloudTerminalLogs.asStateFlow()
 
@@ -296,6 +337,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _hasAccounts.value = authRepo.hasRegisteredAccounts()
             ultRepo.ensureDefaultPlansSeeded()
+            rexterRepo.ensureTemplatesSeeded()
         }
     }
 
@@ -330,6 +372,43 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun enterGuestDemoMode() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _authError.value = null
+            when (val res = authRepo.enterGuestDemoMode()) {
+                is AuthResult.Success -> {
+                    val guestBots = container.database.botProjectDao().getByOwnerSnapshot(res.user.id)
+                    if (guestBots.isEmpty()) {
+                        val demoId = repo.createBotProject(
+                            ownerUserId = res.user.id,
+                            name = "ReXTer Demo Bot",
+                            description = "Interactive starter bot featuring Gemini AI, Legal Music, Mini-Games, Economy & Sapphire AutoMod.",
+                            prefix = "!",
+                            style = "ALL_IN_ONE",
+                            rexAvatarId = "rex_cyber"
+                        )
+                        advRepo.initializeDefaultsForBot(demoId)
+                        authRepo.setSelectedBotId(demoId)
+                    }
+                    emitBanner("Welcome to ReXTer Guest Demo! Explore your starter bot or build with AI.")
+                }
+                is AuthResult.Error -> _authError.value = res.message
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteWorkspaceAccount() {
+        val userId = sessionState.value.userId ?: return
+        viewModelScope.launch {
+            runtimeEngine.stopAllBots()
+            authRepo.deleteAccount(userId, container.database.adminModerationDao())
+            _hasAccounts.value = authRepo.hasRegisteredAccounts()
+            emitBanner("Workspace account and all local bot data permanently deleted.")
+        }
+    }
+
     fun signOut() {
         viewModelScope.launch {
             runtimeEngine.stopAllBots()
@@ -351,12 +430,32 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun createBot(name: String, description: String, prefix: String, onCreated: (Long) -> Unit) {
+        createBotWithStyle(name, description, prefix, "ALL_IN_ONE", "rex_cyber", null, onCreated)
+    }
+
+    fun createBotWithStyle(
+        name: String,
+        description: String,
+        prefix: String,
+        style: String,
+        rexAvatarId: String,
+        templateCommandsCsv: String? = null,
+        onCreated: (Long) -> Unit
+    ) {
         val ownerId = sessionState.value.userId ?: return
         viewModelScope.launch {
-            val botId = repo.createBotProject(ownerId, name, description, prefix)
+            val botId = repo.createBotProject(
+                ownerUserId = ownerId,
+                name = name,
+                description = description,
+                prefix = prefix,
+                style = style,
+                rexAvatarId = rexAvatarId,
+                templateCommandsCsv = templateCommandsCsv
+            )
             advRepo.initializeDefaultsForBot(botId)
             authRepo.setSelectedBotId(botId)
-            emitBanner("Created bot project '$name' with 40 ready-to-run commands across all modules.")
+            emitBanner("Created ReXTer bot '$name' with 90+ categorized commands!")
             onCreated(botId)
         }
     }
@@ -1251,6 +1350,197 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             ultRepo.revokeApiKey(id)
             emitBanner("Revoked API key.")
+        }
+    }
+
+    // --- ReXTer Gemini AI Builder ---
+    fun updateAiPrompt(value: String) {
+        _aiPrompt.value = value
+    }
+
+    fun generateAiBot(promptInput: String) {
+        val clean = promptInput.trim()
+        if (clean.isBlank()) {
+            _aiErrorMessage.value = "Describe the Discord bot or command behavior you want to build."
+            return
+        }
+        _aiPrompt.value = clean
+        viewModelScope.launch {
+            _isAiStreaming.value = true
+            _aiErrorMessage.value = null
+            _aiGeneratedCode.value = ""
+            _aiBlueprint.value = null
+            val sb = StringBuilder()
+            try {
+                aiService.streamBotCode(clean).collect { chunk ->
+                    sb.append(chunk)
+                    _aiGeneratedCode.value = sb.toString()
+                }
+                val bp = aiService.extractDeployableBlueprint(clean, sb.toString())
+                _aiBlueprint.value = bp
+                _aiGeneratedCode.value = bp.jsCode
+            } catch (e: Exception) {
+                _aiErrorMessage.value = e.message ?: "Gemini AI generation failed. Check network or Firebase AI Logic status."
+            }
+            _isAiStreaming.value = false
+        }
+    }
+
+    fun fixAiBotCode(issueNote: String) {
+        val current = _aiGeneratedCode.value
+        if (current.isBlank()) {
+            _aiErrorMessage.value = "Generate or paste JavaScript code first."
+            return
+        }
+        viewModelScope.launch {
+            _isAiStreaming.value = true
+            _aiErrorMessage.value = null
+            try {
+                val fixed = aiService.fixBotCode(current, issueNote)
+                _aiGeneratedCode.value = fixed
+                _aiBlueprint.value = _aiBlueprint.value?.copy(jsCode = fixed)
+                emitBanner("Gemini AI reviewed & fixed your discord.js code!")
+            } catch (e: Exception) {
+                _aiErrorMessage.value = e.message ?: "AI Fix failed."
+            }
+            _isAiStreaming.value = false
+        }
+    }
+
+    fun deployAiBlueprintToActiveBot() {
+        val bot = activeBot.value ?: run {
+            emitBanner("Create or select a bot project first.", isError = true)
+            return
+        }
+        val code = _aiGeneratedCode.value
+        if (code.isBlank()) {
+            emitBanner("Generate AI bot code first.", isError = true)
+            return
+        }
+        val bp = _aiBlueprint.value
+        viewModelScope.launch {
+            _isBusy.value = true
+            repo.updateBot(
+                bot.copy(
+                    aiGeneratedCode = code,
+                    style = bp?.botStyle ?: bot.style,
+                    embedColorHex = bp?.embedColorHex ?: bot.embedColorHex
+                )
+            )
+            bp?.suggestedCommands?.forEach { draft ->
+                repo.upsertCommand(
+                    BotCommandEntity(
+                        botId = bot.id,
+                        name = draft.name,
+                        description = draft.description,
+                        category = draft.category,
+                        triggerType = "BOTH",
+                        responseType = "EMBED",
+                        responseBody = draft.responseBody,
+                        embedTitle = "/${draft.name}",
+                        embedColorHex = bp.embedColorHex,
+                        isBuiltIn = false,
+                        enabled = true
+                    )
+                )
+            }
+            emitBanner("Deployed AI blueprint (${bp?.suggestedCommands?.size ?: 0} commands) to ${bot.name}!")
+            _isBusy.value = false
+        }
+    }
+
+    // --- Explore Templates Marketplace ---
+    fun useExploreTemplate(template: BotTemplateEntity, onCreated: (Long) -> Unit) {
+        val ownerId = sessionState.value.userId ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val botId = repo.createBotProject(
+                ownerUserId = ownerId,
+                name = template.name.take(32),
+                description = template.description,
+                prefix = template.prefix,
+                style = template.style,
+                rexAvatarId = template.avatarPresetId,
+                templateCommandsCsv = template.commandsCsv
+            )
+            advRepo.initializeDefaultsForBot(botId)
+            rexterRepo.incrementTemplateUses(template.id)
+            authRepo.setSelectedBotId(botId)
+            emitBanner("Created bot from '${template.name}' template!")
+            _isBusy.value = false
+            onCreated(botId)
+        }
+    }
+
+    fun publishActiveBotAsTemplate() {
+        val bot = activeBot.value ?: return
+        val maker = currentUser.value?.displayName ?: "ReXTer Creator"
+        viewModelScope.launch {
+            val enabledNames = activeCommands.value.filter { it.enabled }.map { it.name }
+            rexterRepo.publishBotAsTemplate(bot, maker, enabledNames)
+            emitBanner("Published '${bot.name}' to Explore Templates!")
+        }
+    }
+
+    fun likeTemplate(id: Long) {
+        viewModelScope.launch { rexterRepo.likeTemplate(id) }
+    }
+
+    fun toggleTemplateFeatured(id: Long, featured: Boolean) {
+        viewModelScope.launch {
+            rexterRepo.setTemplateFeatured(id, featured)
+            emitBanner(if (featured) "Featured template updated." else "Removed featured badge.")
+        }
+    }
+
+    fun deleteTemplate(id: Long) {
+        viewModelScope.launch {
+            rexterRepo.deleteTemplate(id)
+            emitBanner("Template removed.")
+        }
+    }
+
+    // --- Sticky Messages & Admin Moderation ---
+    fun saveStickyMessage(botId: Long, guildId: String, channelId: String, title: String, content: String) {
+        viewModelScope.launch {
+            rexterRepo.saveStickyMessage(StickyMessageEntity(botId = botId, guildId = guildId, channelId = channelId.trim(), title = title.trim(), content = content.trim()))
+            emitBanner("Sticky message saved for channel $channelId.")
+        }
+    }
+
+    fun deleteStickyMessage(botId: Long, channelId: String) {
+        viewModelScope.launch {
+            rexterRepo.deleteStickyMessage(botId, channelId)
+            emitBanner("Removed sticky message.")
+        }
+    }
+
+    fun blockTarget(targetType: String, targetId: String, reason: String) {
+        viewModelScope.launch {
+            rexterRepo.blockTarget(targetType, targetId, reason)
+            emitBanner("Blocked $targetType ID '$targetId'.")
+        }
+    }
+
+    fun unblockTarget(id: Long) {
+        viewModelScope.launch {
+            rexterRepo.unblockTarget(id)
+            emitBanner("Unblocked target.")
+        }
+    }
+
+    fun submitReport(subject: String, details: String) {
+        val reporter = currentUser.value?.displayName ?: "Studio User"
+        viewModelScope.launch {
+            rexterRepo.submitReport(activeBot.value?.id, reporter, subject, details)
+            emitBanner("Submitted moderation/support report.")
+        }
+    }
+
+    fun resolveReport(id: Long) {
+        viewModelScope.launch {
+            rexterRepo.resolveReport(id, "RESOLVED")
+            emitBanner("Report marked RESOLVED.")
         }
     }
 

@@ -2,10 +2,12 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import com.example.ai.ReXTerAiService
 import com.example.data.local.BotStudioDatabase
 import com.example.data.repository.AdvancedModulesRepository
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BotStudioRepository
+import com.example.data.repository.ReXTerRepository
 import com.example.data.repository.UltimateFeaturesRepository
 import com.example.discord.DiscordRestClient
 import com.example.hosting.CloudHostingClient
@@ -36,6 +38,8 @@ class AppContainer(context: Context) {
         db = database,
         vault = tokenVault
     )
+    val rexterRepository: ReXTerRepository = ReXTerRepository(database)
+    val rexterAiService: ReXTerAiService = ReXTerAiService()
     val discordRestClient: DiscordRestClient = DiscordRestClient()
     val cloudHostingClient: CloudHostingClient = CloudHostingClient()
     val musicEngine: LegalMusicPlayerEngine = LegalMusicPlayerEngine(discordRestClient)
@@ -43,6 +47,8 @@ class AppContainer(context: Context) {
         baseRepo = studioRepository,
         advRepo = advancedRepository,
         ultimateRepo = ultimateRepository,
+        rexterRepo = rexterRepository,
+        aiService = rexterAiService,
         restClient = discordRestClient,
         musicEngine = musicEngine
     )
@@ -55,6 +61,7 @@ class AppContainer(context: Context) {
         appContext = appContext,
         repository = studioRepository,
         ultimateRepository = ultimateRepository,
+        rexterRepository = rexterRepository,
         restClient = discordRestClient,
         processor = processor,
         advancedRouter = advancedRouter

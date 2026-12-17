@@ -32,7 +32,7 @@ private val DarkExtended = StudioExtendedColors(
     offline = OfflineSlate,
     codeSurface = DarkCodeSurface,
     cardBorder = DarkOutline,
-    heroGlow = Color(0x385865F2)
+    heroGlow = Color(0x3800FFFF)
 )
 
 private val LightExtended = StudioExtendedColors(
@@ -43,16 +43,16 @@ private val LightExtended = StudioExtendedColors(
     offline = OfflineSlate,
     codeSurface = LightCodeSurface,
     cardBorder = LightOutline,
-    heroGlow = Color(0x225865F2)
+    heroGlow = Color(0x220099B8)
 )
 
 val LocalStudioColors = staticCompositionLocalOf { DarkExtended }
 
 private val DarkColorScheme = darkColorScheme(
     primary = BlurplePrimary,
-    onPrimary = Color.White,
+    onPrimary = Color(0xFF042129),
     primaryContainer = BlurpleContainerDark,
-    onPrimaryContainer = Color(0xFFE0E3FF),
+    onPrimaryContainer = Color(0xFFB6F9FF),
     secondary = OnlineGreen,
     onSecondary = Color.White,
     secondaryContainer = OnlineGreenContainerDark,

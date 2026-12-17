@@ -15,15 +15,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.SmartToy
@@ -61,7 +64,9 @@ import com.example.R
 import com.example.data.local.ActivityLogEntity
 import com.example.data.local.BotCredentialEntity
 import com.example.data.local.BotProjectEntity
+import com.example.data.local.BotTemplateEntity
 import com.example.data.local.UserEntity
+import com.example.data.model.ReXTerPresets
 import com.example.runtime.BotRuntimeSnapshot
 import com.example.runtime.RuntimeConnectionStatus
 import com.example.ui.components.BotAvatarView
@@ -92,7 +97,11 @@ fun DashboardScreen(
     onDeleteBot: (Long) -> Unit,
     onOpenCloudHosting: () -> Unit = {},
     onOpenAnalytics: () -> Unit = {},
-    onOpenVipPlans: () -> Unit = {}
+    onOpenVipPlans: () -> Unit = {},
+    exploreTemplates: List<BotTemplateEntity> = emptyList(),
+    onOpenAiBuilder: () -> Unit = {},
+    onOpenExploreTemplates: () -> Unit = {},
+    onUseExploreTemplate: (BotTemplateEntity) -> Unit = {}
 ) {
     var pendingDeleteBot by remember { mutableStateOf<BotProjectEntity?>(null) }
     val liveOnlineCount = runtimeStates.values.count { it.status == RuntimeConnectionStatus.ONLINE }
@@ -111,19 +120,19 @@ fun DashboardScreen(
                     .background(MaterialTheme.colorScheme.surface)
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_studio_hero_1797239252853),
-                    contentDescription = "Studio control banner",
+                    painter = painterResource(id = R.drawable.img_rexter_hero_1797491900079),
+                    contentDescription = "ReXTer Bot Studio banner",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .height(190.dp)
                 )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
                         .background(
                             Brush.horizontalGradient(
-                                listOf(Color(0xEB111216), Color(0xBB111216), Color(0x66111216))
+                                listOf(Color(0xEE081018), Color(0xCC0A1624), Color(0x5500FFFF))
                             )
                         )
                 )
@@ -134,31 +143,48 @@ fun DashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Welcome back, ${user?.displayName ?: "Builder"}",
+                        text = "Hi, ${user?.displayName ?: "Builder"}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color(0xFFB7C0FF)
+                        color = Color(0xFF00FFFF)
                     )
                     Text(
-                        text = "Discord Bot Studio",
+                        text = "ReXTer Bot Studio",
                         style = MaterialTheme.typography.headlineMedium,
                         color = Color.White
                     )
                     Text(
-                        text = "Build slash commands, automations, embeds, and run live Gateway v10 bots.",
+                        text = "Build 90+ Discord commands with Gemini AI, Legal Music, Sapphire AutoMod & live Gateway v10.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFD5DAE3),
                         maxLines = 2
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Button(
-                        onClick = onQuickCreateBot,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("dashboard_quick_create_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Quick-Create Bot Wizard")
+                        Button(
+                            onClick = onQuickCreateBot,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("dashboard_quick_create_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Create Bot", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenAiBuilder,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("home_open_ai_builder_btn")
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("AI Builder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
@@ -237,6 +263,75 @@ fun DashboardScreen(
             }
         }
 
+        // Explore Templates Strip
+        if (exploreTemplates.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(
+                        title = "Explore Templates",
+                        subtitle = "Clone ready Gaming, Music, Study & AI bots in 1 tap",
+                        trailing = {
+                            TextButton(
+                                onClick = onOpenExploreTemplates,
+                                modifier = Modifier.testTag("home_explore_all_btn")
+                            ) {
+                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Browse All")
+                            }
+                        }
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(exploreTemplates.take(6), key = { it.id }) { tpl ->
+                            StudioCard(
+                                modifier = Modifier.width(248.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    BotAvatarView(
+                                        avatarUrl = "${ReXTerPresets.AVATAR_URI_PREFIX}${tpl.avatarPresetId}",
+                                        botName = tpl.name,
+                                        size = 40.dp
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tpl.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${tpl.style} • ${tpl.usesCount} uses",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = tpl.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = { onUseExploreTemplate(tpl) },
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                ) {
+                                    Text("Use Template")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Active Bots Section
         item {
             SectionHeader(
@@ -264,7 +359,7 @@ fun DashboardScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Launch the 7-step creation wizard to configure profile, connect your encrypted Discord bot token, customize 12 built-in commands, and go live.",
+                        text = "Launch the 7-step creation wizard to configure profile, connect your encrypted Discord bot token, customize 90+ built-in commands, and go live.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

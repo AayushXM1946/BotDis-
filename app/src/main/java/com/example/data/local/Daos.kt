@@ -35,6 +35,9 @@ interface BotProjectDao {
     @Query("SELECT * FROM bot_projects WHERE ownerUserId = :userId ORDER BY updatedAt DESC")
     fun observeByOwner(userId: Long): Flow<List<BotProjectEntity>>
 
+    @Query("SELECT * FROM bot_projects WHERE ownerUserId = :userId ORDER BY updatedAt DESC")
+    suspend fun getByOwnerSnapshot(userId: Long): List<BotProjectEntity>
+
     @Query("SELECT * FROM bot_projects WHERE id = :botId LIMIT 1")
     fun observeById(botId: Long): Flow<BotProjectEntity?>
 

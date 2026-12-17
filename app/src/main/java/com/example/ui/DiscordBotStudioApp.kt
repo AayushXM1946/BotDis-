@@ -7,6 +7,12 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -69,7 +75,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -80,7 +88,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.ReXTerPresets
 import com.example.data.model.StudioDashboardSection
+import com.example.ui.components.RexMascotCrest
 import com.example.ui.screens.BotControlCenterScreen
 import com.example.ui.screens.BotCreationWizardScreen
 import com.example.ui.screens.CommandBuilderScreen
@@ -91,6 +101,7 @@ import com.example.ui.screens.ServerManagementScreen
 import com.example.ui.screens.StudioSettingsHubScreen
 import com.example.ui.screens.iconForSection
 import com.example.ui.theme.DiscordBotStudioTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class StudioNavRoot(
@@ -128,6 +139,7 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
     val authError by viewModel.authError.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
     var currentRoot by rememberSaveable { mutableStateOf(StudioNavRoot.HOME) }
     var activeModuleSection by rememberSaveable { mutableStateOf<StudioDashboardSection?>(null) }
     var activeUtilityView by rememberSaveable { mutableStateOf<String?>(null) }
@@ -135,6 +147,13 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
     var isWizardCreatingNew by rememberSaveable { mutableStateOf(false) }
     var showBotSwitcher by remember { mutableStateOf(false) }
     var pendingStartBotId by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (showSplash) {
+            delay(1100L)
+            showSplash = false
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -212,19 +231,20 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
     }
 
     DiscordBotStudioTheme(darkTheme = session.isDarkTheme) {
-        if (session.userId == null) {
-            LocalAuthScreen(
-                hasExistingAccounts = hasAccounts,
-                isBusy = isBusy,
-                errorMessage = authError,
-                isDarkTheme = session.isDarkTheme,
-                onToggleTheme = viewModel::toggleDarkTheme,
-                onClearError = viewModel::clearAuthError,
-                onSignIn = viewModel::signInLocalAccount,
-                onRegister = viewModel::registerLocalAccount
-            )
-            return@DiscordBotStudioTheme
-        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (session.userId == null) {
+                LocalAuthScreen(
+                    hasExistingAccounts = hasAccounts,
+                    isBusy = isBusy,
+                    errorMessage = authError,
+                    isDarkTheme = session.isDarkTheme,
+                    onToggleTheme = viewModel::toggleDarkTheme,
+                    onClearError = viewModel::clearAuthError,
+                    onSignIn = viewModel::signInLocalAccount,
+                    onRegister = viewModel::registerLocalAccount,
+                    onGuestDemo = viewModel::enterGuestDemoMode
+                )
+            } else {
 
         // Back button closes drawer, exits utility/module overlay, or returns to Home
         if (drawerState.isOpen) {
@@ -503,7 +523,13 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                                     onToggleCommand = viewModel::saveCommand,
                                     onSyncSlashCommands = viewModel::syncSlashCommandsToDiscord,
                                     onStartBot = { startBotWithNotificationCheck(it) },
-                                    onExportNodeJs = viewModel::exportNodeJsBundle
+                                    onExportNodeJs = viewModel::exportNodeJsBundle,
+                                    onCreateBotWithStyle = { name, desc, prefix, style, rexAvatarId, starterCsv, onCreated ->
+                                        viewModel.createBotWithStyle(name, desc, prefix, style, rexAvatarId, starterCsv) { newId ->
+                                            isWizardCreatingNew = false
+                                            onCreated(newId)
+                                        }
+                                    }
                                 )
                             } else if (activeUtilityView == "RUNTIME_CONSOLE") {
                                 RuntimeConsoleScreen(
@@ -652,6 +678,55 @@ fun DiscordBotStudioApp(viewModel: StudioViewModel) {
                     }
                 }
             }
+        }
+            }
+
+            AnimatedVisibility(
+                visible = showSplash,
+                exit = fadeOut(animationSpec = tween(350))
+            ) {
+                ReXTerSplashOverlay()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReXTerSplashOverlay() {
+    var scaleUp by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (scaleUp) 1f else 0.78f,
+        animationSpec = tween(650),
+        label = "rexter_splash_scale"
+    )
+    LaunchedEffect(Unit) { scaleUp = true }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.scale(scale)
+        ) {
+            RexMascotCrest(
+                preset = ReXTerPresets.twentyRexAvatars.first(),
+                size = 96.dp
+            )
+            Text(
+                text = "ReXTer",
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = "Loading Studio Workspace...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

@@ -9,6 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -46,6 +50,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,9 +76,11 @@ import com.example.data.local.BotProjectEntity
 import com.example.data.model.BotActivityType
 import com.example.data.model.BotPresenceStatus
 import com.example.data.model.DiscordPermissionFlag
+import com.example.data.model.ReXTerPresets
 import com.example.runtime.BotRuntimeSnapshot
 import com.example.ui.components.BotAvatarView
 import com.example.ui.components.CodePill
+import com.example.ui.components.RexMascotCrest
 import com.example.ui.components.RuntimeStatusBadge
 import com.example.ui.components.StudioCard
 import com.example.ui.theme.StudioTheme
@@ -103,7 +110,8 @@ fun BotCreationWizardScreen(
     onToggleCommand: (BotCommandEntity) -> Unit,
     onSyncSlashCommands: (Long) -> Unit,
     onStartBot: (Long) -> Unit,
-    onExportNodeJs: (Long) -> Unit
+    onExportNodeJs: (Long) -> Unit,
+    onCreateBotWithStyle: ((name: String, description: String, prefix: String, style: String, rexAvatarId: String, templateCommandsCsv: String?, onCreated: (Long) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var currentStep by rememberSaveable { mutableIntStateOf(if (existingBot == null) 0 else 1) }
@@ -112,12 +120,16 @@ fun BotCreationWizardScreen(
     var botName by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.name ?: "") }
     var botDescription by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.description ?: "") }
     var botPrefix by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.commandPrefix ?: "!") }
+    var selectedStyle by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.style ?: "ALL_IN_ONE") }
 
     // Step 2 fields
-    var avatarUri by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.avatarUri ?: "") }
+    var rexAvatarId by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.rexAvatarId ?: "rex_cyber") }
+    var avatarUri by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.avatarUri ?: "${ReXTerPresets.AVATAR_URI_PREFIX}rex_cyber") }
+    var embedColorHex by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.embedColorHex ?: "#00FFFF") }
+    var embedFooterText by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.embedFooterText ?: "Made by ReXTer") }
     var presenceStatus by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.presenceStatus ?: BotPresenceStatus.ONLINE.apiValue) }
     var activityType by rememberSaveable(existingBot?.id) { mutableIntStateOf(existingBot?.activityType ?: BotActivityType.PLAYING.apiCode) }
-    var activityText by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.activityText ?: "Discord Bot Studio") }
+    var activityText by rememberSaveable(existingBot?.id) { mutableStateOf(existingBot?.activityText ?: "Made with ReXTer") }
 
     // Step 3 fields (never pre-populated with plaintext token)
     var applicationIdInput by rememberSaveable(credential?.applicationId) { mutableStateOf(credential?.applicationId ?: "") }
@@ -137,7 +149,11 @@ fun BotCreationWizardScreen(
             botName = existingBot.name
             botDescription = existingBot.description
             botPrefix = existingBot.commandPrefix
-            avatarUri = existingBot.avatarUri.orEmpty()
+            selectedStyle = existingBot.style
+            rexAvatarId = existingBot.rexAvatarId
+            avatarUri = existingBot.avatarUri.orEmpty().ifBlank { "${ReXTerPresets.AVATAR_URI_PREFIX}${existingBot.rexAvatarId}" }
+            embedColorHex = existingBot.embedColorHex
+            embedFooterText = existingBot.embedFooterText
             presenceStatus = existingBot.presenceStatus
             activityType = existingBot.activityType
             activityText = existingBot.activityText
@@ -258,6 +274,31 @@ fun BotCreationWizardScreen(
                                 .fillMaxWidth()
                                 .testTag("wizard_bot_prefix_input")
                         )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("Bot Style Preset", style = MaterialTheme.typography.titleSmall)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(ReXTerPresets.botStyles) { preset ->
+                                FilterChip(
+                                    selected = selectedStyle == preset.key,
+                                    onClick = {
+                                        selectedStyle = preset.key
+                                        if (existingBot == null) {
+                                            botPrefix = preset.defaultPrefix
+                                            embedColorHex = preset.embedColorHex
+                                            welcomeEnabled = preset.welcomeEnabled
+                                            moderationEnabled = preset.moderationEnabled
+                                            if (botDescription.isBlank()) botDescription = preset.description
+                                        }
+                                    },
+                                    label = { Text(preset.label) }
+                                )
+                            }
+                        }
+                        ReXTerPresets.botStyles.firstOrNull { it.key == selectedStyle }?.let { st ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(st.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         if (validationError != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(validationError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -290,7 +331,34 @@ fun BotCreationWizardScreen(
                             ) {
                                 Icon(Icons.Rounded.Image, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Choose Bot Avatar")
+                                Text("Upload Custom Avatar")
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text("Or Pick from 20 Ready T-Rex Avatars", style = MaterialTheme.typography.titleSmall)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(ReXTerPresets.twentyRexAvatars, key = { it.id }) { preset ->
+                                val uriForPreset = "${ReXTerPresets.AVATAR_URI_PREFIX}${preset.id}"
+                                val isSelected = avatarUri == uriForPreset
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                    modifier = Modifier
+                                        .clickable {
+                                            rexAvatarId = preset.id
+                                            avatarUri = uriForPreset
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        RexMascotCrest(preset = preset, size = 40.dp)
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(preset.badgeTag, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                             }
                         }
 
@@ -331,6 +399,23 @@ fun BotCreationWizardScreen(
                                 .fillMaxWidth()
                                 .testTag("wizard_activity_input")
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = embedColorHex,
+                                onValueChange = { embedColorHex = it.take(7) },
+                                label = { Text("Embed Color") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = embedFooterText,
+                                onValueChange = { embedFooterText = it.take(64) },
+                                label = { Text("Embed Footer") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.4f)
+                            )
+                        }
                     }
                 }
 
@@ -444,7 +529,7 @@ fun BotCreationWizardScreen(
                         Text("Step 4: Configure Commands", style = MaterialTheme.typography.titleLarge)
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            "Enable or disable any of the 12 built-in executable Discord commands. You can customize parameters, embeds, and buttons in the Command Builder.",
+                            "Enable or disable any of the 90+ built-in executable Discord commands. You can customize parameters, embeds, cooldowns, and buttons in the Command Builder.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -682,8 +767,19 @@ fun BotCreationWizardScreen(
                                 return@Button
                             }
                             if (existingBot == null) {
-                                onCreateBot(botName, botDescription, botPrefix) {
-                                    currentStep = 1
+                                val styleStarterCsv = ReXTerPresets.botStyles
+                                    .firstOrNull { it.key == selectedStyle }
+                                    ?.starterCommands
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?.joinToString(",")
+                                if (onCreateBotWithStyle != null) {
+                                    onCreateBotWithStyle(botName, botDescription, botPrefix, selectedStyle, rexAvatarId, styleStarterCsv) {
+                                        currentStep = 1
+                                    }
+                                } else {
+                                    onCreateBot(botName, botDescription, botPrefix) {
+                                        currentStep = 1
+                                    }
                                 }
                             } else {
                                 onUpdateBot(
@@ -691,6 +787,7 @@ fun BotCreationWizardScreen(
                                         name = botName.trim(),
                                         description = botDescription.trim(),
                                         commandPrefix = botPrefix.trim().ifEmpty { "!" },
+                                        style = selectedStyle,
                                         wizardStepCompleted = maxOf(existingBot.wizardStepCompleted, 1)
                                     )
                                 )
@@ -701,10 +798,13 @@ fun BotCreationWizardScreen(
                             existingBot?.let {
                                 onUpdateBot(
                                     it.copy(
+                                        rexAvatarId = rexAvatarId,
                                         avatarUri = avatarUri.ifBlank { null },
+                                        embedColorHex = embedColorHex.trim().ifBlank { "#00FFFF" },
+                                        embedFooterText = embedFooterText.trim().ifBlank { "Made by ReXTer" },
                                         presenceStatus = presenceStatus,
                                         activityType = activityType,
-                                        activityText = activityText.trim().ifEmpty { "Discord Bot Studio" },
+                                        activityText = activityText.trim().ifEmpty { "Made with ReXTer" },
                                         wizardStepCompleted = maxOf(it.wizardStepCompleted, 2)
                                     )
                                 )
